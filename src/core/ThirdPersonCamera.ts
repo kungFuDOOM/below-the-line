@@ -7,18 +7,27 @@ const MIN_PITCH = -80 * DEG2RAD;
 const MAX_PITCH = 70 * DEG2RAD;
 const VOID_PITCH_THRESHOLD = -25 * DEG2RAD;
 
-// Explore framing (readability pass): SPEC baseline was (0.45, 0.35, 2.8) @ 70deg. The diver is
-// ~1.3x larger on screen via a narrower (longer-lens) FOV rather than a much shorter arm: the fins
-// trail ~1.8m behind the diver root, so a short arm puts them almost under the camera and out of
-// frame. A slightly longer arm + tighter FOV compresses depth so the trailing fins stay in shot,
-// and the camera sits higher than SPEC so it looks down onto the backs of the twin tanks.
-const EXPLORE_OFFSET_X = 0.48;
+// Explore framing (tank readability pass, SPEC baseline (0.45, 0.35, 2.8) @ 70deg).
+// A chase camera behind a prone diver sees the twin tanks nearly end-on; their on-screen length
+// scales with the sine of the angle between the view ray and the tank axis. That angle comes from
+// the camera's elevation over the back (grows as the arm gets SHORTER at a given height) and from
+// a sideways offset that shows the barrels three-quarter on. A lower camera would foreshorten them
+// further. So: a large right-shoulder offset (three-quarter view of the barrels) with the camera
+// height scaled to the arm so the elevation angle over the back is kept.
+// The trailing fins (~1.8m behind the root) are the binding constraint: a short arm puts them
+// almost at the lens, where perspective blows them up and splays them off the bottom-left corner.
+// The arm is therefore kept near 2.9m (fins ~1.1m from the lens) with a 54deg FOV, which holds the
+// diver at about p6 size. The look target is lowered and kept near the aim line (not shifted right)
+// so the diver sits higher and a little right of where a right-shoulder shift would put it, leaving
+// room for the fins at the bottom and left edges (including the fins-down panic kick).
+const EXPLORE_OFFSET_X = 0.92;
 const EXPLORE_OFFSET_Y = 0.80;
-const EXPLORE_DIST = 3.3;
-const EXPLORE_FOV = 49;
-// Look-ahead target height above the 4m aim point (SPEC 0.68). Lowered so the view tilts down
-// enough to keep the trailing fins inside the bottom edge of the frame.
-const EXPLORE_LOOK_UP = -0.52;
+const EXPLORE_DIST = 2.9;
+const EXPLORE_FOV = 54;
+// Look-ahead target height above the 4m aim point (SPEC 0.68): lowered so the fins stay in frame.
+const EXPLORE_LOOK_UP = -2.2;
+// Look-ahead sideways shift over the right shoulder (small: keeps left-edge room for the fins)
+const EXPLORE_LOOK_RIGHT = 0.05;
 
 // Abyssal Scale Pull-Back (SPEC values): the arm extends well past Explore and the FOV widens so
 // the diver still shrinks into a fragile silhouette over the void.
@@ -238,7 +247,7 @@ export class ThirdPersonCamera {
     this.camUp.crossVectors(this.camRight, this.aimDir).normalize();
 
     // 3. Target third-person spring-arm dimensions (Explore <-> VoidDread)
-    // Explore: (0.48 right, 0.80 up, 3.3 back); VoidDread: (0.48 right, 1.1 up, 5.2 back)
+    // Explore: (0.92 right, 0.80 up, 2.9 back); VoidDread: (0.92 right, 1.1 up, 5.2 back)
     const desiredDist = THREE.MathUtils.lerp(EXPLORE_DIST, VOID_DIST, this.voidDread);
     const desiredHeight = THREE.MathUtils.lerp(EXPLORE_OFFSET_Y, VOID_OFFSET_Y, this.voidDread);
 
@@ -314,7 +323,7 @@ export class ThirdPersonCamera {
     // - In VoidDread: pitched deeper downward below the diver into the bottomless abyss so the small
     //   suspended diver floats in the upper frame while the torch blade plunges down into pure black.
     const lookRightShift = THREE.MathUtils.lerp(
-      THREE.MathUtils.lerp(1.18, 0.42, tightRatio),
+      THREE.MathUtils.lerp(EXPLORE_LOOK_RIGHT, 0.42, tightRatio),
       0.16,
       this.voidDread
     );

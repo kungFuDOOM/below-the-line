@@ -387,45 +387,49 @@ function buildCorrugatedHose(
   return tube;
 }
 
-/** Twin-set cylinder radius (~12cm diameter slim steel cylinder at this rig's body scale). */
-const TANK_R = 0.060;
+/** Twin-set cylinder radius (~11cm diameter slim steel cylinder at this rig's body scale). */
+const TANK_R = 0.056;
 /** Lathe-local end of the straight barrel / start of the shallow bottom dome (toward the hips). */
-const TANK_BARREL_END = 0.362;
-/** Height of the shallow bottom dome (low so the end never dominates the chase view). */
-const TANK_DOME_H = 0.030;
+const TANK_BARREL_END = 0.390;
+/** Height of the rounded bottom dome (~0.8R: reads as a rounded steel end, not a flat cap). */
+const TANK_DOME_H = 0.046;
+/** Lathe-local tip of the threaded valve neck (toward the head, just past the shoulders). */
+const TANK_NECK_TOP = -0.352;
 
 /**
  * Builds one complete long, slim steel scuba cylinder via LatheGeometry
- * (lathe -Y -> head/valve -Z at the shoulders; lathe +Y -> bottom toward the hips, +Z):
+ * (lathe -Y -> head/valve -Z above the shoulders; lathe +Y -> bottom over the hips, +Z):
  * threaded neck boss -> short tapered shoulder -> long straight barrel -> shallow domed bottom.
- * ~0.67m long x 0.12m diameter (~5.6:1) so it reads as a long cylinder, not a canister.
+ * ~0.78m long x 0.112m diameter (~7:1) so it reads as a long cylinder even when foreshortened
+ * by the chase camera, not a canister.
  */
 function buildSteelTankLathe(): THREE.BufferGeometry {
   const R = TANK_R;
   const pts: THREE.Vector2[] = [];
 
-  // Narrow threaded valve neck boss (-0.278..-0.244)
-  pts.push(new THREE.Vector2(0.001, -0.278));
-  pts.push(new THREE.Vector2(0.0160, -0.278));
-  pts.push(new THREE.Vector2(0.0170, -0.250));
-  pts.push(new THREE.Vector2(0.0190, -0.244));
+  // Narrow threaded valve neck boss (-0.352..-0.320)
+  pts.push(new THREE.Vector2(0.001, TANK_NECK_TOP));
+  pts.push(new THREE.Vector2(0.0160, TANK_NECK_TOP));
+  pts.push(new THREE.Vector2(0.0170, -0.326));
+  pts.push(new THREE.Vector2(0.0190, -0.320));
 
-  // Short tapered steel scuba shoulder (-0.244..-0.172)
+  // Short tapered steel scuba shoulder (-0.320..-0.250)
   const shoulderSteps = 10;
   for (let i = 1; i <= shoulderSteps; i++) {
     const u = i / shoulderSteps;
     const ang = u * Math.PI * 0.5;
     const r = 0.0190 + (R - 0.0190) * Math.sin(ang);
-    const y = -0.244 + 0.072 * (1.0 - Math.cos(ang));
+    const y = -0.320 + 0.070 * (1.0 - Math.cos(ang));
     pts.push(new THREE.Vector2(r, y));
   }
 
-  // Long straight cylindrical barrel (-0.172..+0.378): shoulder blades down over the hips
-  pts.push(new THREE.Vector2(R, -0.080));
-  pts.push(new THREE.Vector2(R, 0.020));
-  pts.push(new THREE.Vector2(R, 0.120));
-  pts.push(new THREE.Vector2(R, 0.220));
-  pts.push(new THREE.Vector2(R, 0.310));
+  // Long straight cylindrical barrel (-0.250..+0.390): shoulders down onto the hips
+  pts.push(new THREE.Vector2(R, -0.160));
+  pts.push(new THREE.Vector2(R, -0.060));
+  pts.push(new THREE.Vector2(R, 0.040));
+  pts.push(new THREE.Vector2(R, 0.140));
+  pts.push(new THREE.Vector2(R, 0.240));
+  pts.push(new THREE.Vector2(R, 0.320));
   pts.push(new THREE.Vector2(R, TANK_BARREL_END));
 
   // Shallow elliptical bottom dome: gives the end a soft top-lit gradient (reads as a rounded
@@ -1303,9 +1307,8 @@ export class DiverRig {
     });
 
     // Tank long axis in torso space (lathe +Y after the tank's X rotation); see tankRotX below
-    // Modest nose-up pitch: bottoms drop toward the hips so the chase camera (behind & above)
-    // sees down the barrel tops instead of looking straight into the cylinder ends.
-    const tankPitch = 0.19;
+    // Near-flat: the twinset lies parallel to the spine on the backplate, as on a real diver.
+    const tankPitch = 0.04;
     const tankAxisObj = new THREE.Vector3(0, -Math.sin(tankPitch), Math.cos(tankPitch));
     applyDiverRimShader(tankBarrelMat, this.sharedLightUniforms, {
       rimHex: 0x52707f,
@@ -1319,10 +1322,11 @@ export class DiverRig {
       bounceWeight: 0.50,
       rimUpBias: 1.0,
       barrelAxis: tankAxisObj,
-      streakWeight: 0.42,
-      streakPower: 16.0,
+      // Crisp lengthwise crest highlight (~1/6 of the barrel width) running valve -> bottom
+      streakWeight: 1.35,
+      streakPower: 44.0,
       endRoughness: 0.95,
-      endFill: 0.55,
+      endFill: 0.40,
     });
 
     // 4b'. Stainless tank bands: lighter brushed steel with a top-biased edge rim so the two bands
@@ -2013,14 +2017,14 @@ export class DiverRig {
     bcdMesh.receiveShadow = true;
     this.bcdSwellGroup.add(bcdMesh);
 
-    // Twin long steel scuba cylinders seated on the backplate, running from the shoulder valves
-    // (z ~ -0.29) down past the waist onto the hips (z ~ +0.40), with a clear ~2.8cm gap between the
-    // barrels so they read as two separate cylinders rather than one backpack block.
-    // (tankPitch is declared with the tank material above so the shader axis matches the geometry.)
-    // tankY is the axis height at z = 0; with the 0.19 rad pitch the bottoms (z ~ +0.39) settle onto
-    // the glutes while the valve end rises ~4cm vs before (hood still clears above the manifold).
-    const tankX = 0.074;
-    const tankY = 0.180;
+    // Twin long steel scuba cylinders lying flat on the backplate parallel to the spine, running
+    // from the valve necks just past the shoulders (z ~ -0.35) down onto the hips (z ~ +0.42), with
+    // a clear ~4.4cm valley between the barrels so they read as two separate cylinders rather than
+    // one backpack block. (tankPitch is declared with the tank material above so the shader axis
+    // matches the geometry.) tankY is the axis height at z = 0: barrel undersides rest on the
+    // backplate and the bottoms clear the glutes/thighs.
+    const tankX = 0.078;
+    const tankY = 0.168;
     const tankZ = 0.000;
     const cosP = Math.cos(tankPitch);
     const sinP = Math.sin(tankPitch);
@@ -2030,7 +2034,13 @@ export class DiverRig {
       tankZ + dy * sinP + dz * cosP,
     ];
     const tankRotX = Math.PI / 2 + tankPitch;
-    const valveDz = -0.292;
+    // Valve bodies sit just beyond the neck tip (TANK_NECK_TOP) above the shoulders, behind the hood
+    const valveDz = TANK_NECK_TOP - 0.022;
+    // Isolation manifold crossbar rides slightly dorsal of the valve axis so it shows over the
+    // tank shoulders from the chase camera
+    const manifoldDy = 0.008;
+    // First stages: DIN turrets mounted on top of each valve body (pointing dorsally & outboard)
+    const firstStageDy = 0.034;
 
     // 2a. Wet steel cylinders (neck, shoulder, long barrel, domed bottom in one lathe each)
     //     + DIN first stages
@@ -2038,13 +2048,11 @@ export class DiverRig {
     const tankBarrelParts: THREE.BufferGeometry[] = [
       bakeGeo(tankLathe.clone(), [-tankX, tankY, tankZ], [tankRotX, 0, 0], undefined, [1.2, 2.0]),
       bakeGeo(tankLathe, [tankX, tankY, tankZ], [tankRotX, 0, 0], undefined, [1.2, 2.0]),
-      // Left & right DIN/yoke first-stage regulator turrets & hose port swivels
-      bakeGeo(new THREE.CylinderGeometry(0.0135, 0.0135, 0.026, 10), tankPt(-(tankX - 0.005), 0.003, -0.308), [tankRotX, 0, 0]),
-      bakeGeo(new THREE.CylinderGeometry(0.0135, 0.0135, 0.026, 10), tankPt(tankX - 0.005, 0.003, -0.308), [tankRotX, 0, 0]),
-      bakeGeo(new THREE.CylinderGeometry(0.0185, 0.0195, 0.054, 12), tankPt(tankX - 0.009, 0.007, -0.324), [tankRotX, 0, -0.24]),
-      bakeGeo(new THREE.CylinderGeometry(0.0185, 0.0195, 0.054, 12), tankPt(-(tankX - 0.009), 0.007, -0.324), [tankRotX, 0, 0.24]),
-      bakeGeo(new THREE.CylinderGeometry(0.0085, 0.0085, 0.024, 8), tankPt(tankX + 0.005, 0.009, -0.328), [0, 0, Math.PI / 2]),
-      bakeGeo(new THREE.CylinderGeometry(0.0085, 0.0085, 0.024, 8), tankPt(-(tankX + 0.005), 0.009, -0.328), [0, 0, Math.PI / 2]),
+      // Left & right DIN first-stage regulator turrets & hose port swivels
+      bakeGeo(new THREE.CylinderGeometry(0.0170, 0.0180, 0.034, 12), tankPt(tankX + 0.006, firstStageDy, valveDz - 0.004), [tankPitch, 0, -0.38]),
+      bakeGeo(new THREE.CylinderGeometry(0.0170, 0.0180, 0.034, 12), tankPt(-(tankX + 0.006), firstStageDy, valveDz - 0.004), [tankPitch, 0, 0.38]),
+      bakeGeo(new THREE.CylinderGeometry(0.0085, 0.0085, 0.024, 8), tankPt(tankX + 0.022, firstStageDy + 0.004, valveDz - 0.004), [0, 0, Math.PI / 2]),
+      bakeGeo(new THREE.CylinderGeometry(0.0085, 0.0085, 0.024, 8), tankPt(-(tankX + 0.022), firstStageDy + 0.004, valveDz - 0.004), [0, 0, Math.PI / 2]),
     ];
 
     const tankBarrelsMesh = new THREE.Mesh(mergeParts(tankBarrelParts), tankBarrelMat);
@@ -2052,11 +2060,12 @@ export class DiverRig {
     tankBarrelsMesh.receiveShadow = true;
     this.torsoPivot.add(tankBarrelsMesh);
 
-    // 2b. Dead-matte twinset center spine bridge + PSI bar housing sunk into the valley between
-    //     the barrels (barrel crowns stay ~2cm proud of it so the two cylinders read separately)
+    // 2b. Dead-matte twinset center spine bridge + narrow PSI bar housing sunk deep into the valley
+    //     between the barrels (barrel crowns stand ~3.5cm proud of it so the two cylinders read as
+    //     separate round barrels, not one block bridged across the top)
     const tankBottomParts: THREE.BufferGeometry[] = [
-      bakeGeo(buildBeveledBlock(0.022, 0.070, 0.300, 0.004, 0.002), tankPt(0, -0.012, 0.030), [tankPitch, 0, 0]),
-      bakeGeo(buildBeveledBlock(0.050, 0.018, 0.330, 0.006, 0.003), tankPt(0, 0.032, 0.020), [tankPitch, 0, 0]),
+      bakeGeo(buildBeveledBlock(0.022, 0.070, 0.360, 0.004, 0.002), tankPt(0, -0.016, 0.030), [tankPitch, 0, 0]),
+      bakeGeo(buildBeveledBlock(0.044, 0.016, 0.330, 0.005, 0.003), tankPt(0, 0.008, 0.020), [tankPitch, 0, 0]),
     ];
 
     const tankBottomsMesh = new THREE.Mesh(mergeParts(tankBottomParts), tankBottomMat);
@@ -2071,13 +2080,39 @@ export class DiverRig {
     // well clear of the bottom end so they never frame the end like an eyepiece ring
     const tankBandLathe = buildTankBandLathe();
     const bandParts: THREE.BufferGeometry[] = [];
-    for (const bandDz of [-0.075, 0.165]) {
+    for (const bandDz of [-0.100, 0.215]) {
       bandParts.push(
         bakeGeo(tankBandLathe.clone(), tankPt(-tankX, 0, bandDz), [tankRotX, 0, 0], undefined, [1.0, 0.6]),
         bakeGeo(tankBandLathe.clone(), tankPt(tankX, 0, bandDz), [tankRotX, 0, 0], undefined, [1.0, 0.6])
       );
     }
     tankBandLathe.dispose();
+    // Polished chrome valve bodies, isolation manifold crossbar & isolator hub (same bright
+    // stainless material as the bands, zero extra draw calls): the bright cross-shape just above
+    // the shoulders marks the far end of the long twinset against the dark hood.
+    for (const side of [-1, 1] as const) {
+      bandParts.push(
+        // DIN neck hex nut & tapered valve pillar rising out of each cylinder neck
+        bakeGeo(new THREE.CylinderGeometry(0.0215, 0.0215, 0.012, 6), tankPt(side * tankX, 0, TANK_NECK_TOP + 0.004), [tankRotX, 0, 0]),
+        bakeGeo(new THREE.CylinderGeometry(0.0135, 0.0160, 0.020, 12), tankPt(side * tankX, 0, valveDz + 0.010), [tankRotX, 0, 0]),
+        // Transverse valve body (runs along X, outlet toward the manifold, handwheel stem outboard)
+        bakeGeo(new THREE.CylinderGeometry(0.0165, 0.0165, 0.044, 14), tankPt(side * tankX, 0.002, valveDz), [0, 0, Math.PI / 2]),
+        // Outboard handwheel stem
+        bakeGeo(new THREE.CylinderGeometry(0.0072, 0.0072, 0.036, 10), tankPt(side * (tankX + 0.036), 0.002, valveDz), [0, 0, Math.PI / 2])
+      );
+    }
+    bandParts.push(
+      // Isolation manifold crossbar bridging the two valve bodies
+      bakeGeo(new THREE.CylinderGeometry(0.0110, 0.0110, tankX * 2.0, 14), tankPt(0, manifoldDy, valveDz), [0, 0, Math.PI / 2]),
+      // Center isolator valve hub on the crossbar + dorsal isolator stem
+      bakeGeo(new THREE.CylinderGeometry(0.0165, 0.0165, 0.034, 14), tankPt(0, manifoldDy, valveDz), [0, 0, Math.PI / 2]),
+      bakeGeo(new THREE.CylinderGeometry(0.0072, 0.0090, 0.030, 10), tankPt(0, manifoldDy + 0.028, valveDz), [tankPitch, 0, 0]),
+      // Knurled metal valve handwheels outboard of each tank shoulder + center isolator handwheel
+      // (bright stainless so they catch a metallic glint above the shoulders in the chase view)
+      bakeGeo(new THREE.CylinderGeometry(0.0240, 0.0240, 0.020, 16), tankPt(-(tankX + 0.062), 0.002, valveDz), [0, 0, Math.PI / 2]),
+      bakeGeo(new THREE.CylinderGeometry(0.0240, 0.0240, 0.020, 16), tankPt(tankX + 0.062, 0.002, valveDz), [0, 0, Math.PI / 2]),
+      bakeGeo(new THREE.CylinderGeometry(0.0200, 0.0200, 0.014, 16), tankPt(0, manifoldDy + 0.050, valveDz), [tankPitch, 0, 0])
+    );
     const tankBandsMesh = new THREE.Mesh(mergeParts(bandParts), tankBandMat);
     tankBandsMesh.castShadow = true;
     tankBandsMesh.receiveShadow = true;
@@ -2090,20 +2125,6 @@ export class DiverRig {
       // Upper backplate shoulder strap slot flanges framing the neck/shoulders
       bakeGeo(buildBeveledBlock(0.066, 0.013, 0.070, 0.010, 0.004), [-0.108, 0.100, -0.195], [0.05, 0, 0]),
       bakeGeo(buildBeveledBlock(0.066, 0.013, 0.070, 0.010, 0.004), [0.108, 0.100, -0.195], [0.05, 0, 0]),
-      // Twin DIN/yoke neck hex nuts, valve pillars & manifold crossbar
-      bakeGeo(new THREE.CylinderGeometry(0.0225, 0.0225, 0.014, 6), tankPt(-tankX, 0, -0.252), [tankRotX, 0, 0]),
-      bakeGeo(new THREE.CylinderGeometry(0.0225, 0.0225, 0.014, 6), tankPt(tankX, 0, -0.252), [tankRotX, 0, 0]),
-      bakeGeo(new THREE.CylinderGeometry(0.0135, 0.016, 0.044, 12), tankPt(-tankX, 0, -0.274), [tankRotX, 0, 0]),
-      bakeGeo(new THREE.CylinderGeometry(0.0135, 0.016, 0.044, 12), tankPt(tankX, 0, -0.274), [tankRotX, 0, 0]),
-      bakeGeo(new THREE.CylinderGeometry(0.0145, 0.0145, 0.034, 12), tankPt(-tankX, 0, valveDz), [0, 0, Math.PI / 2]),
-      bakeGeo(new THREE.CylinderGeometry(0.0145, 0.0145, 0.034, 12), tankPt(tankX, 0, valveDz), [0, 0, Math.PI / 2]),
-      bakeGeo(new THREE.CylinderGeometry(0.0095, 0.0095, tankX * 2.0, 12), tankPt(0, 0, valveDz), [0, 0, Math.PI / 2]),
-      // Outward valve handwheel stems extending cleanly outside the tapered tank shoulders
-      bakeGeo(new THREE.CylinderGeometry(0.0075, 0.0075, 0.040, 10), tankPt(-(tankX + 0.028), 0, valveDz), [0, 0, Math.PI / 2]),
-      bakeGeo(new THREE.CylinderGeometry(0.0075, 0.0075, 0.040, 10), tankPt(tankX + 0.028, 0, valveDz), [0, 0, Math.PI / 2]),
-      // Center manifold isolator valve hub & vertical stem (peeks subtly above front shoulder valley)
-      bakeGeo(new THREE.CylinderGeometry(0.0145, 0.0145, 0.032, 12), tankPt(0, 0, valveDz), [0, 0, Math.PI / 2]),
-      bakeGeo(new THREE.CylinderGeometry(0.0085, 0.011, 0.034, 10), tankPt(0, 0.022, valveDz), [tankPitch, 0, 0]),
       // Upper shoulder harness triglides (visible from behind on the shoulder webbing straps)
       bakeGeo(buildBeveledBlock(0.058, 0.014, 0.026, 0.004, 0.003), [-0.150, 0.111, -0.280], [0.15, 0, 0.14]),
       bakeGeo(buildBeveledBlock(0.058, 0.014, 0.026, 0.004, 0.003), [0.150, 0.111, -0.280], [0.15, 0, -0.14]),
@@ -2121,23 +2142,19 @@ export class DiverRig {
     twinTankHardwareMesh.receiveShadow = true;
     this.torsoPivot.add(twinTankHardwareMesh);
 
-    // 2d. Torso vulcanized rubber hardware: knurled valve handwheel knobs, backplate pad, hoses
-    const rFirstPos = tankPt(tankX + 0.005, 0.009, -0.328);
-    const lFirstPos = tankPt(-(tankX + 0.005), 0.009, -0.328);
+    // 2d. Torso vulcanized rubber hardware: backplate pad, regulator/inflator/SPG hoses
+    const rFirstPos = tankPt(tankX + 0.014, firstStageDy + 0.010, valveDz - 0.004);
+    const lFirstPos = tankPt(-(tankX + 0.014), firstStageDy + 0.010, valveDz - 0.004);
     const torsoRubberParts: THREE.BufferGeometry[] = [
       // Recessed matte rubber spine pad inside backplate
       bakeGeo(buildBeveledBlock(0.220, 0.016, 0.360, 0.020, 0.004), [0, 0.094, 0.010], [0.03, 0, 0]),
-      // Knurled rubber valve handwheel knobs (left/right outward past shoulders + center isolator)
-      bakeGeo(new THREE.CylinderGeometry(0.0185, 0.0185, 0.022, 12), tankPt(-(tankX + 0.052), 0, valveDz), [0, 0, Math.PI / 2]),
-      bakeGeo(new THREE.CylinderGeometry(0.0185, 0.0185, 0.022, 12), tankPt(tankX + 0.052, 0, valveDz), [0, 0, Math.PI / 2]),
-      bakeGeo(new THREE.CylinderGeometry(0.0170, 0.0170, 0.018, 12), tankPt(0, 0.044, valveDz), [tankPitch, 0, 0]),
       // Primary regulator LP hose sweeping clearly outward over right shoulder to raised mouth demand valve
       bakeGeo(
         new THREE.TubeGeometry(
           new THREE.CatmullRomCurve3([
             new THREE.Vector3(rFirstPos[0], rFirstPos[1], rFirstPos[2]),
-            new THREE.Vector3(0.148, 0.168, -0.322),
-            new THREE.Vector3(0.178, 0.138, -0.388),
+            new THREE.Vector3(0.150, 0.196, -0.392),
+            new THREE.Vector3(0.182, 0.140, -0.430),
             new THREE.Vector3(0.142, 0.136, -0.525),
             new THREE.Vector3(0.036, 0.146, -0.650),
           ]),
@@ -2152,8 +2169,8 @@ export class DiverRig {
         new THREE.TubeGeometry(
           new THREE.CatmullRomCurve3([
             new THREE.Vector3(lFirstPos[0], lFirstPos[1], lFirstPos[2]),
-            new THREE.Vector3(-0.158, 0.170, -0.318),
-            new THREE.Vector3(-0.196, 0.096, -0.372),
+            new THREE.Vector3(-0.160, 0.190, -0.390),
+            new THREE.Vector3(-0.198, 0.100, -0.384),
             new THREE.Vector3(-0.162, -0.070, -0.312),
             new THREE.Vector3(-0.065, -0.134, -0.205),
             new THREE.Vector3(0.058, -0.128, -0.230),
@@ -2189,8 +2206,8 @@ export class DiverRig {
         new THREE.TubeGeometry(
           new THREE.CatmullRomCurve3([
             new THREE.Vector3(lFirstPos[0] + 0.008, lFirstPos[1] - 0.004, lFirstPos[2] - 0.004),
-            new THREE.Vector3(-0.144, 0.150, -0.320),
-            new THREE.Vector3(-0.174, 0.088, -0.358),
+            new THREE.Vector3(-0.150, 0.172, -0.384),
+            new THREE.Vector3(-0.178, 0.090, -0.366),
             new THREE.Vector3(-0.150, -0.086, -0.298),
             new THREE.Vector3(-0.138, -0.124, -0.198),
           ]),
@@ -2205,7 +2222,8 @@ export class DiverRig {
         new THREE.TubeGeometry(
           new THREE.CatmullRomCurve3([
             new THREE.Vector3(lFirstPos[0], lFirstPos[1] - 0.008, lFirstPos[2] + 0.008),
-            new THREE.Vector3(-0.156, 0.118, -0.228),
+            new THREE.Vector3(-0.152, 0.168, -0.330),
+            new THREE.Vector3(-0.160, 0.122, -0.228),
             new THREE.Vector3(-0.174, 0.040, -0.055),
             new THREE.Vector3(-0.165, -0.042, 0.082),
           ]),
@@ -2222,10 +2240,12 @@ export class DiverRig {
     torsoRubberMesh.receiveShadow = true;
     this.torsoPivot.add(torsoRubberMesh);
 
-    // Back-tank PSI LED bar mount nestled cleanly in the valley between the twin cylinders
-    const psiPos = tankPt(0, 0.048, 0.020);
+    // Back-tank PSI LED bar mount sunk into the valley between the twin cylinders (narrowed to fit
+    // between the barrels so it no longer bridges their crowns into one block)
+    const psiPos = tankPt(0, 0.022, 0.020);
     this.psiStripMount.position.set(psiPos[0], psiPos[1], psiPos[2]);
     this.psiStripMount.rotation.x = tankPitch;
+    this.psiStripMount.scale.set(0.84, 1, 1);
     this.torsoPivot.add(this.psiStripMount);
 
     // Personal rim light mount preserved cleanly above back/shoulders
