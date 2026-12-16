@@ -1,19 +1,24 @@
 import * as THREE from 'three';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import type { TorchMode } from '../types';
 import type { DiverRig } from '../character/DiverRig';
 
 const FOG_DENSITY = 0.042;
-const SNOW_COUNT = 2000;
-const BEAM_LENGTH = 22.0;
-const BEAM_ANGLE = 0.32;
+const SNOW_COUNT = 3400;
+const BEAM_LENGTH = 26.0;
+const BEAM_ANGLE = 0.42;
 
 const TORCH_CONE_VERT = /* glsl */ `
+  attribute float aShellWeight;
+
+  varying vec3 vLocalPos;
   varying vec3 vNormalView;
   varying vec3 vViewPos;
-  varying float vAxialDist;
+  varying float vShellWeight;
 
   void main() {
-    vAxialDist = max(0.0, -position.z);
+    vLocalPos = position;
+    vShellWeight = aShellWeight;
     vec4 mvPosition = modelViewMatrix * vec4(position, 1.0);
     vViewPos = mvPosition.xyz;
     vNormalView = normalize(normalMatrix * normal);
@@ -25,40 +30,49 @@ const TORCH_CONE_FRAG = /* glsl */ `
   uniform float uIntensity;
   uniform float uBeamLength;
   uniform float uFogDensity;
+  uniform float uTime;
   uniform vec3 uColorNear;
   uniform vec3 uColorFar;
 
+  varying vec3 vLocalPos;
   varying vec3 vNormalView;
   varying vec3 vViewPos;
-  varying float vAxialDist;
+  varying float vShellWeight;
 
   void main() {
     if (uIntensity <= 0.0001) discard;
 
-    vec3 viewDir = normalize(-vViewPos);
-    float ndotv = abs(dot(normalize(vNormalView), viewDir));
-    // Soft fresnel edge-softening calibrated for narrow spotlight cone viewed from behind
-    float fresnel = pow(smoothstep(0.0, 0.24, ndotv), 1.45);
+    // Per-fragment axial distance along beam (-Z in local torch space)
+    float axialDist = max(0.0, -vLocalPos.z);
 
-    // Quadratic axial falloff along beam + smooth lens ramp-in + far fade
-    float nearRamp = smoothstep(0.0, 0.45, vAxialDist);
-    float farFade = smoothstep(uBeamLength, uBeamLength * 0.16, vAxialDist);
-    float quadFalloff = 1.0 / (1.0 + 0.022 * vAxialDist * vAxialDist);
+    // Fresnel edge-softening using abs(dot(normal, viewDir)) for DoubleSide translucent blade
+    vec3 N = normalize(vNormalView);
+    vec3 V = normalize(-vViewPos);
+    float ndotv = abs(dot(N, V));
+    float fresnel = pow(smoothstep(0.0, 0.26, ndotv), 1.12);
+
+    // Smooth launch from lens, quadratic axial falloff, and far fade into black over ~16-26m
+    float nearRamp = smoothstep(0.0, 0.16, axialDist);
+    float farFade = smoothstep(uBeamLength, uBeamLength * 0.34, axialDist);
+    float quadFalloff = 1.0 / (1.0 + 0.0022 * axialDist * axialDist);
 
     // Fade softly if camera gets very close to cone surface
     float camDist = length(vViewPos);
-    float nearCamFade = smoothstep(0.25, 1.0, camDist);
+    float nearCamFade = smoothstep(0.20, 0.85, camDist);
 
     // Match scene FogExp2(0x000000, 0.042)
     float fogArg = uFogDensity * camDist;
     float fogFactor = exp(-(fogArg * fogArg));
 
-    float alpha = fresnel * nearRamp * farFade * quadFalloff * nearCamFade * fogFactor * uIntensity;
+    // Gentle turbidity shimmer along beam length
+    float shimmer = 0.92 + 0.08 * sin(axialDist * 0.62 - uTime * 1.15 + vLocalPos.x * 2.2);
+
+    float alpha = fresnel * nearRamp * farFade * quadFalloff * nearCamFade * fogFactor * vShellWeight * shimmer * uIntensity;
     if (alpha < 0.001) discard;
 
-    float depthMix = clamp(vAxialDist / uBeamLength, 0.0, 1.0);
-    vec3 col = mix(uColorNear, uColorFar, depthMix);
-    // AdditiveBlending in Three.js uses SRC_ALPHA, ONE (do not pre-multiply col by alpha)
+    float depthMix = clamp(axialDist / uBeamLength, 0.0, 1.0);
+    vec3 col = mix(uColorNear, uColorFar, pow(depthMix, 0.72));
+    // AdditiveBlending uses SRC_ALPHA, ONE (do not premultiply col by alpha)
     gl_FragColor = vec4(col, alpha);
   }
 `;
@@ -79,16 +93,17 @@ const MARINE_SNOW_VERT = /* glsl */ `
   uniform float uFogDensity;
 
   varying float vAlpha;
+  varying float vWarmth;
   varying vec2 vUv;
 
   void main() {
     vUv = uv;
 
-    // Slow sinking and lazy underwater current drift wrapped in a 16m toroidal box ahead of camera
+    // Visible sinking drift + lazy underwater eddy wrapped in a 16m toroidal box
     vec3 drift = vec3(
-      sin(uTime * 0.24 + aSeed.x * 6.2831853) * 0.42,
-      -uTime * (0.075 + aSeed.y * 0.085),
-      cos(uTime * 0.19 + aSeed.z * 6.2831853) * 0.42
+      sin(uTime * 0.28 + aSeed.x * 6.2831853) * 0.45,
+      -uTime * (0.14 + aSeed.y * 0.14),
+      cos(uTime * 0.23 + aSeed.z * 6.2831853) * 0.45
     );
 
     vec3 boxSize = vec3(16.0);
@@ -96,31 +111,35 @@ const MARINE_SNOW_VERT = /* glsl */ `
     vec3 rel = mod(aOffset + drift - (uBoxCenter - halfBox), boxSize) - halfBox;
     vec3 worldCenter = uBoxCenter + rel;
 
-    // Shade exclusively inside the active torch / backup spotlight cone
+    // Shade EXCLUSIVELY inside the active torch / backup spotlight cone
     vec3 toParticle = worldCenter - uTorchPos;
     float distToLight = length(toParticle);
     vec3 dirToParticle = toParticle / max(distToLight, 0.0001);
     float cosAng = dot(dirToParticle, normalize(uTorchDir));
-    float coneMask = smoothstep(uTorchCosOuter, uTorchCosInner, cosAng);
+    float coneMask = smoothstep(uTorchCosOuter, uTorchCosInner, cosAng) * smoothstep(0.12, 0.45, distToLight);
 
-    float lightAtten = 1.0 / (1.0 + 0.018 * distToLight * distToLight);
-    float rangeFade = smoothstep(uTorchRange, uTorchRange * 0.38, distToLight);
+    float lightAtten = 1.0 / (1.0 + 0.0055 * distToLight * distToLight);
+    float rangeFade = smoothstep(uTorchRange, uTorchRange * 0.25, distToLight);
 
-    // Distance to camera, FogExp2 attenuation, and smooth toroidal box boundary fade
+    // Distance to camera, FogExp2 attenuation, and toroidal box boundary fade
     float camDist = length(worldCenter - uCameraPos);
     float fogArg = uFogDensity * camDist;
     float fogFactor = exp(-(fogArg * fogArg));
-    float nearFade = smoothstep(0.45, 1.35, camDist);
+    float nearFade = smoothstep(0.35, 1.10, camDist);
     vec3 edgeDist = halfBox - abs(rel);
-    float boxEdgeFade = smoothstep(0.0, 0.9, min(edgeDist.x, min(edgeDist.y, edgeDist.z)));
+    float boxEdgeFade = smoothstep(0.0, 1.0, min(edgeDist.x, min(edgeDist.y, edgeDist.z)));
 
-    vAlpha = coneMask * lightAtten * rangeFade * fogFactor * nearFade * boxEdgeFade * uTorchIntensity;
+    // Subtle organic particulate sparkle/glint as motes tumble through the beam
+    float twinkle = pow(0.5 + 0.5 * sin(uTime * (2.2 + aSeed.x * 3.8) + aSeed.y * 6.2831853 + aSeed.z * 3.1), 4.0);
+    float glint = 0.68 + 0.68 * twinkle;
 
-    // Camera-facing billboard quad in view space
+    vAlpha = coneMask * lightAtten * rangeFade * fogFactor * nearFade * boxEdgeFade * glint * uTorchIntensity;
+    vWarmth = clamp(1.0 - distToLight / 14.0, 0.0, 1.0);
+
+    // Camera-facing billboard quad in view space (natural perspective size attenuation)
     vec4 mvCenter = viewMatrix * vec4(worldCenter, 1.0);
-    float size = mix(0.022, 0.050, aSeed.z);
-    // Collapse unlit particles off-screen to avoid fragment work
-    float activeScale = vAlpha > 0.004 ? size : 0.0;
+    float size = mix(0.036, 0.092, pow(aSeed.z, 1.35)) * (0.92 + 0.25 * twinkle);
+    float activeScale = vAlpha > 0.005 ? size : 0.0;
     mvCenter.xy += position.xy * activeScale;
 
     gl_Position = projectionMatrix * mvCenter;
@@ -128,21 +147,61 @@ const MARINE_SNOW_VERT = /* glsl */ `
 `;
 
 const MARINE_SNOW_FRAG = /* glsl */ `
-  uniform vec3 uSnowColor;
+  uniform vec3 uSnowNearColor;
+  uniform vec3 uSnowFarColor;
   varying float vAlpha;
+  varying float vWarmth;
   varying vec2 vUv;
 
   void main() {
-    if (vAlpha <= 0.004) discard;
+    if (vAlpha <= 0.005) discard;
     vec2 centered = vUv * 2.0 - 1.0;
     float r2 = dot(centered, centered);
     if (r2 > 1.0) discard;
-    float softDisc = exp(-r2 * 2.8);
-    float a = softDisc * vAlpha;
-    // AdditiveBlending uses SRC_ALPHA, ONE (avoid double alpha premultiply)
-    gl_FragColor = vec4(uSnowColor, a);
+    // Crisp bright center + soft round bokeh halo
+    float core = exp(-r2 * 5.8);
+    float halo = exp(-r2 * 1.85) * 0.42;
+    float sprite = core + halo;
+    float a = min(1.0, sprite * vAlpha);
+    vec3 col = mix(uSnowFarColor, uSnowNearColor, vWarmth);
+    gl_FragColor = vec4(col, a);
   }
 `;
+
+function createVolumetricConeGeometry(): THREE.BufferGeometry {
+  const buildShell = (
+    apexRadius: number,
+    halfAngle: number,
+    length: number,
+    shellWeight: number
+  ): THREE.BufferGeometry => {
+    const farRadius = Math.tan(halfAngle) * length;
+    const g = new THREE.CylinderGeometry(apexRadius, farRadius, length, 32, 20, true);
+    // Align apex (y = +len/2) at z = 0 and far mouth (y = -len/2) at z = -length
+    g.translate(0, -length * 0.5, 0);
+    g.rotateX(Math.PI / 2);
+    const nonIdx = g.index ? g.toNonIndexed() : g;
+    if (nonIdx !== g) g.dispose();
+    const count = nonIdx.getAttribute('position').count;
+    const weights = new Float32Array(count);
+    weights.fill(shellWeight);
+    nonIdx.setAttribute('aShellWeight', new THREE.BufferAttribute(weights, 1));
+    return nonIdx;
+  };
+
+  // Nested 3-layer volumetric blade (filament core + main shaft + soft outer halo) in 1 draw call
+  const filament = buildShell(0.028, 0.058, BEAM_LENGTH * 0.88, 1.15);
+  const innerCore = buildShell(0.038, 0.115, BEAM_LENGTH * 0.95, 0.95);
+  const outerHalo = buildShell(0.048, 0.225, BEAM_LENGTH, 0.65);
+  const merged = mergeGeometries([filament, innerCore, outerHalo], false);
+  filament.dispose();
+  innerCore.dispose();
+  outerHalo.dispose();
+  if (!merged) {
+    throw new Error('Failed to build merged volumetric torch cone geometry');
+  }
+  return merged;
+}
 
 export class AbyssSceneRig {
   public readonly rimLight: THREE.PointLight;
@@ -156,6 +215,7 @@ export class AbyssSceneRig {
     uIntensity: { value: number };
     uBeamLength: { value: number };
     uFogDensity: { value: number };
+    uTime: { value: number };
     uColorNear: { value: THREE.Color };
     uColorFar: { value: THREE.Color };
   };
@@ -170,18 +230,25 @@ export class AbyssSceneRig {
     uTorchIntensity: { value: number };
     uTorchRange: { value: number };
     uFogDensity: { value: number };
-    uSnowColor: { value: THREE.Color };
+    uSnowNearColor: { value: THREE.Color };
+    uSnowFarColor: { value: THREE.Color };
   };
 
   public torchMode: TorchMode = 'high';
   private lastPrimaryMode: 'high' | 'low' | 'off' = 'high';
+
+  // Base intensities stored per torch mode so WristZoom can smoothly dim surroundings
+  private baseTorchIntensity = 840;
+  private baseConeIntensity = 0.18;
+  private baseSnowIntensity = 1.65;
+  private baseTorchSpill = 1.0;
 
   // Reusable scratch objects
   private readonly lightWorldPos = new THREE.Vector3();
   private readonly lightWorldQuat = new THREE.Quaternion();
   private readonly lightWorldDir = new THREE.Vector3();
   private readonly camForward = new THREE.Vector3();
-  private readonly baseRimColor = new THREE.Color(0x88b4c0);
+  private readonly baseRimColor = new THREE.Color(0x90c2cf);
 
   constructor(scene: THREE.Scene, rig: DiverRig) {
     this.rig = rig;
@@ -190,17 +257,18 @@ export class AbyssSceneRig {
     scene.background = new THREE.Color(0x000000);
     scene.fog = new THREE.FogExp2(0x000000, FOG_DENSITY);
 
-    // 1. Personal rim PointLight (intensity 0.35, distance 2.2m) at back-tank LED
-    this.rimLight = new THREE.PointLight(0x88b4c0, 0.35, 2.2, 2.0);
+    // 1. Personal rim PointLight (SPEC: intensity 0.35, distance 2.2m) behind/above shoulders
+    // decay = 1.0 lets 0.35 reach twin tanks, shoulders & hood cleanly while staying inside 2.2m
+    this.rimLight = new THREE.PointLight(0x90c2cf, 0.35, 2.2, 1.0);
     this.rimLight.castShadow = false;
     rig.rimLightMount.add(this.rimLight);
 
     // 2. Primary Hand Torch SpotLight (sole shadow-casting light in the scene)
-    this.torchLight = new THREE.SpotLight(0xfff1d6, 680, 40, BEAM_ANGLE, 0.45, 2.0);
+    this.torchLight = new THREE.SpotLight(0xfff1d6, 1900, 48, BEAM_ANGLE, 0.62, 1.65);
     this.torchLight.castShadow = true;
     this.torchLight.shadow.mapSize.set(1024, 1024);
     this.torchLight.shadow.camera.near = 0.25;
-    this.torchLight.shadow.camera.far = 42.0;
+    this.torchLight.shadow.camera.far = 48.0;
     this.torchLight.shadow.bias = -0.0005;
     this.torchLight.shadow.normalBias = 0.04;
     this.torchLight.shadow.focus = 1.0;
@@ -218,19 +286,16 @@ export class AbyssSceneRig {
     rig.backupLightMount.add(this.backupLight);
     rig.backupLightMount.add(this.backupLight.target);
 
-    // 4. Volumetric Torch Cone (open-ended cylinder/cone with fresnel & quadratic falloff)
-    const farRadius = Math.tan(BEAM_ANGLE * 0.92) * BEAM_LENGTH;
-    const coneGeo = new THREE.CylinderGeometry(0.044, farRadius, BEAM_LENGTH, 32, 16, true);
-    // Align apex (y = +h/2) at z = 0 and base (y = -h/2) at z = -BEAM_LENGTH
-    coneGeo.translate(0, -BEAM_LENGTH * 0.5, 0);
-    coneGeo.rotateX(Math.PI / 2);
+    // 4. Volumetric Torch Cone (nested core + soft halo, 1 draw call, DoubleSide AdditiveBlending)
+    const coneGeo = createVolumetricConeGeometry();
 
     this.torchConeUniforms = {
-      uIntensity: { value: 0.24 },
+      uIntensity: { value: 0.18 },
       uBeamLength: { value: BEAM_LENGTH },
       uFogDensity: { value: FOG_DENSITY },
-      uColorNear: { value: new THREE.Color(0xfff0d0) },
-      uColorFar: { value: new THREE.Color(0x5c8b88) },
+      uTime: { value: 0 },
+      uColorNear: { value: new THREE.Color(0xfff2d2) },
+      uColorFar: { value: new THREE.Color(0x4f848c) },
     };
 
     const coneMat = new THREE.ShaderMaterial({
@@ -239,6 +304,7 @@ export class AbyssSceneRig {
       uniforms: this.torchConeUniforms,
       transparent: true,
       depthWrite: false,
+      depthTest: true,
       blending: THREE.AdditiveBlending,
       side: THREE.DoubleSide,
     });
@@ -246,14 +312,14 @@ export class AbyssSceneRig {
     this.torchConeMesh = new THREE.Mesh(coneGeo, coneMat);
     this.torchConeMesh.name = 'VolumetricTorchCone';
     this.torchConeMesh.frustumCulled = false;
+    this.torchConeMesh.renderOrder = 2;
     rig.torchMount.add(this.torchConeMesh);
 
-    // 5. Marine Snow InstancedMesh (2000 particles in a 16m toroidal box around camera)
+    // 5. Marine Snow InstancedMesh (3200 particles in 16m toroidal box, visible ONLY in torch cone)
     const quadGeo = new THREE.PlaneGeometry(1, 1);
     const offsets = new Float32Array(SNOW_COUNT * 3);
     const seeds = new Float32Array(SNOW_COUNT * 3);
 
-    // Deterministic seeded PRNG so visual density is uniform and reproducible
     let rng = 1337421;
     const nextRand = (): number => {
       rng = (Math.imul(rng, 1664525) + 1013904223) >>> 0;
@@ -280,12 +346,13 @@ export class AbyssSceneRig {
       uTime: { value: 0 },
       uTorchPos: { value: new THREE.Vector3() },
       uTorchDir: { value: new THREE.Vector3(0, 0, -1) },
-      uTorchCosOuter: { value: Math.cos(BEAM_ANGLE + 0.04) },
-      uTorchCosInner: { value: Math.cos(BEAM_ANGLE * 0.55) },
-      uTorchIntensity: { value: 1.0 },
+      uTorchCosOuter: { value: Math.cos(BEAM_ANGLE + 0.02) },
+      uTorchCosInner: { value: Math.cos(BEAM_ANGLE * 0.45) },
+      uTorchIntensity: { value: 1.65 },
       uTorchRange: { value: 36.0 },
       uFogDensity: { value: FOG_DENSITY },
-      uSnowColor: { value: new THREE.Color(0xdce6df) },
+      uSnowNearColor: { value: new THREE.Color(0xfff4dc) },
+      uSnowFarColor: { value: new THREE.Color(0x8ec0c6) },
     };
 
     const snowMat = new THREE.ShaderMaterial({
@@ -294,12 +361,14 @@ export class AbyssSceneRig {
       uniforms: this.snowUniforms,
       transparent: true,
       depthWrite: false,
+      depthTest: true,
       blending: THREE.AdditiveBlending,
     });
 
     this.marineSnowMesh = new THREE.InstancedMesh(quadGeo, snowMat, SNOW_COUNT);
     this.marineSnowMesh.name = 'MarineSnowField';
     this.marineSnowMesh.frustumCulled = false;
+    this.marineSnowMesh.renderOrder = 3;
 
     const identity = new THREE.Matrix4();
     for (let i = 0; i < SNOW_COUNT; i++) {
@@ -319,45 +388,59 @@ export class AbyssSceneRig {
 
     switch (mode) {
       case 'high':
-        this.torchLight.intensity = 760;
-        this.torchLight.distance = 40;
+        this.baseTorchIntensity = 1850;
+        this.baseConeIntensity = 0.18;
+        this.baseSnowIntensity = 1.95;
+        this.baseTorchSpill = 1.0;
+
+        this.torchLight.intensity = this.baseTorchIntensity;
+        this.torchLight.distance = 48;
         this.torchLight.angle = BEAM_ANGLE;
-        this.torchLight.penumbra = 0.45;
+        this.torchLight.penumbra = 0.62;
         this.backupLight.intensity = 0;
 
-        // Subtle gossamer volumetric blade (thin light in murky water, never solid)
-        this.torchConeUniforms.uIntensity.value = 0.24;
+        this.torchConeUniforms.uIntensity.value = this.baseConeIntensity;
         this.torchConeMesh.visible = true;
 
-        this.rig.torchLensMaterial.emissiveIntensity = 3.2;
-        this.rig.backupLensMaterial.emissiveIntensity = 0.08;
+        this.rig.torchLensMaterial.emissiveIntensity = 3.5;
+        this.rig.backupLensMaterial.emissiveIntensity = 0.10;
 
-        this.snowUniforms.uTorchCosOuter.value = Math.cos(BEAM_ANGLE + 0.05);
-        this.snowUniforms.uTorchCosInner.value = Math.cos(BEAM_ANGLE * 0.45);
-        this.snowUniforms.uTorchIntensity.value = 0.85;
+        this.snowUniforms.uTorchCosOuter.value = Math.cos(BEAM_ANGLE * 0.92);
+        this.snowUniforms.uTorchCosInner.value = Math.cos(BEAM_ANGLE * 0.42);
+        this.snowUniforms.uTorchIntensity.value = this.baseSnowIntensity;
         this.snowUniforms.uTorchRange.value = 34.0;
         break;
 
       case 'low':
-        this.torchLight.intensity = 185;
-        this.torchLight.distance = 25;
+        this.baseTorchIntensity = 480;
+        this.baseConeIntensity = 0.08;
+        this.baseSnowIntensity = 0.78;
+        this.baseTorchSpill = 0.38;
+
+        this.torchLight.intensity = this.baseTorchIntensity;
+        this.torchLight.distance = 26;
         this.torchLight.angle = BEAM_ANGLE + 0.02;
-        this.torchLight.penumbra = 0.55;
+        this.torchLight.penumbra = 0.60;
         this.backupLight.intensity = 0;
 
-        this.torchConeUniforms.uIntensity.value = 0.08;
+        this.torchConeUniforms.uIntensity.value = this.baseConeIntensity;
         this.torchConeMesh.visible = true;
 
-        this.rig.torchLensMaterial.emissiveIntensity = 1.1;
-        this.rig.backupLensMaterial.emissiveIntensity = 0.08;
+        this.rig.torchLensMaterial.emissiveIntensity = 1.25;
+        this.rig.backupLensMaterial.emissiveIntensity = 0.10;
 
-        this.snowUniforms.uTorchCosOuter.value = Math.cos(BEAM_ANGLE + 0.05);
-        this.snowUniforms.uTorchCosInner.value = Math.cos(BEAM_ANGLE * 0.55);
-        this.snowUniforms.uTorchIntensity.value = 0.34;
+        this.snowUniforms.uTorchCosOuter.value = Math.cos(BEAM_ANGLE + 0.02);
+        this.snowUniforms.uTorchCosInner.value = Math.cos(BEAM_ANGLE * 0.52);
+        this.snowUniforms.uTorchIntensity.value = this.baseSnowIntensity;
         this.snowUniforms.uTorchRange.value = 22.0;
         break;
 
       case 'off':
+        this.baseTorchIntensity = 0;
+        this.baseConeIntensity = 0;
+        this.baseSnowIntensity = 0;
+        this.baseTorchSpill = 0;
+
         this.torchLight.intensity = 0;
         this.backupLight.intensity = 0;
 
@@ -365,25 +448,30 @@ export class AbyssSceneRig {
         this.torchConeMesh.visible = false;
 
         this.rig.torchLensMaterial.emissiveIntensity = 0.0;
-        this.rig.backupLensMaterial.emissiveIntensity = 0.05;
+        this.rig.backupLensMaterial.emissiveIntensity = 0.06;
 
         this.snowUniforms.uTorchIntensity.value = 0.0;
         break;
 
       case 'backup':
+        this.baseTorchIntensity = 0;
+        this.baseConeIntensity = 0;
+        this.baseSnowIntensity = 0.55;
+        this.baseTorchSpill = 0.16;
+
         this.torchLight.intensity = 0;
-        this.backupLight.intensity = 32;
+        this.backupLight.intensity = 38;
 
         this.torchConeUniforms.uIntensity.value = 0;
         this.torchConeMesh.visible = false;
 
         this.rig.torchLensMaterial.emissiveIntensity = 0.0;
-        this.rig.backupLensMaterial.emissiveIntensity = 1.8;
+        this.rig.backupLensMaterial.emissiveIntensity = 2.0;
 
-        this.snowUniforms.uTorchCosOuter.value = Math.cos(0.55);
+        this.snowUniforms.uTorchCosOuter.value = Math.cos(0.52);
         this.snowUniforms.uTorchCosInner.value = Math.cos(0.24);
-        this.snowUniforms.uTorchIntensity.value = 0.28;
-        this.snowUniforms.uTorchRange.value = 13.0;
+        this.snowUniforms.uTorchIntensity.value = this.baseSnowIntensity;
+        this.snowUniforms.uTorchRange.value = 14.0;
         break;
     }
   }
@@ -410,11 +498,23 @@ export class AbyssSceneRig {
     elapsedSec: number,
     camera: THREE.Camera,
     ledColor: THREE.Color,
-    ledPulse: number
+    ledPulse: number,
+    wristBlend = 0
   ): void {
     // Subtly tint the personal rim light toward the back-tank PSI LED bar
-    this.rimLight.color.copy(this.baseRimColor).lerp(ledColor, 0.36);
+    this.rimLight.color.copy(this.baseRimColor).lerp(ledColor, 0.34);
     this.rimLight.intensity = 0.35 * THREE.MathUtils.clamp(ledPulse, 0.45, 1.15);
+
+    // During WristZoom, dim (not black out) the surrounding torch & snow while boosting wrist console spill
+    const surroundDim = THREE.MathUtils.lerp(1.0, 0.44, wristBlend);
+    this.torchLight.intensity = this.baseTorchIntensity * surroundDim;
+    this.torchConeUniforms.uIntensity.value = this.baseConeIntensity * surroundDim;
+    this.torchConeUniforms.uTime.value = elapsedSec;
+    this.snowUniforms.uTorchIntensity.value = this.baseSnowIntensity * THREE.MathUtils.lerp(1.0, 0.65, wristBlend);
+
+    // Update analytical diver local spill uniforms (right-arm torch spill + left-forearm wrist phosphor)
+    const consoleSpill = THREE.MathUtils.lerp(0.28, 0.88, wristBlend);
+    this.rig.setLocalSpillStrengths(this.baseTorchSpill * surroundDim, consoleSpill);
 
     // Sync marine snow shader uniforms with camera and active light cone
     this.snowUniforms.uTime.value = elapsedSec;
@@ -422,7 +522,7 @@ export class AbyssSceneRig {
     camera.getWorldDirection(this.camForward);
     this.snowUniforms.uBoxCenter.value
       .copy(camera.position)
-      .addScaledVector(this.camForward, 5.5);
+      .addScaledVector(this.camForward, 7.2);
 
     const activeMount =
       this.torchMode === 'backup' ? this.rig.backupLightMount : this.rig.torchMount;

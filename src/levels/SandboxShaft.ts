@@ -81,36 +81,56 @@ interface RockLedge {
   protrusion: number;
 }
 
-// Sculpted overhanging rock ledges near the upper/mid shaft for camera pull-in and collision
+// Sculpted overhanging limestone ledges & shelves along the near -X wall (theta ~ PI / -PI)
+// and around the cavern so grazing torchlight carves dramatic relief & depth reference.
 const LEDGES: RockLedge[] = [
-  // Upper-shaft squeeze ledges & dramatic framing overhangs
-  { y: -11.5, theta: 0.75, yHalfSpan: 2.5, thetaHalfSpan: 0.75, protrusion: 3.4 },
-  { y: -18.5, theta: -0.95, yHalfSpan: 2.6, thetaHalfSpan: 0.72, protrusion: 3.9 },
-  { y: -23.0, theta: -2.25, yHalfSpan: 2.9, thetaHalfSpan: 0.78, protrusion: 3.6 },
-  { y: -27.5, theta: 2.05, yHalfSpan: 3.1, thetaHalfSpan: 0.9, protrusion: 3.5 },
-  // Mid-shaft karst overhangs casting shadows into the pit
-  { y: -36.0, theta: -1.15, yHalfSpan: 3.8, thetaHalfSpan: 0.85, protrusion: 3.7 },
-  { y: -52.0, theta: -2.4, yHalfSpan: 4.5, thetaHalfSpan: 1.0, protrusion: 3.4 },
-  { y: -72.0, theta: 0.95, yHalfSpan: 5.5, thetaHalfSpan: 1.1, protrusion: 3.2 },
+  // Near -X / front-left curving wall ledges visible in Explore & plunging below in VoidDread
+  { y: -19.0, theta: 2.95, yHalfSpan: 2.0, thetaHalfSpan: 0.44, protrusion: 2.6 },
+  { y: -23.5, theta: -2.85, yHalfSpan: 1.9, thetaHalfSpan: 0.42, protrusion: 2.8 },
+  { y: -26.8, theta: -2.55, yHalfSpan: 2.2, thetaHalfSpan: 0.46, protrusion: 3.1 },
+  { y: -32.0, theta: -2.88, yHalfSpan: 2.5, thetaHalfSpan: 0.52, protrusion: 3.4 },
+  { y: -39.5, theta: -2.65, yHalfSpan: 3.0, thetaHalfSpan: 0.56, protrusion: 3.6 },
+  { y: -49.0, theta: -2.92, yHalfSpan: 3.6, thetaHalfSpan: 0.60, protrusion: 3.8 },
+  // Distant / side cavern overhangs for exploration & TightTunnel pull-in
+  { y: -14.0, theta: 0.75, yHalfSpan: 2.8, thetaHalfSpan: 0.65, protrusion: 3.6 },
+  { y: -26.0, theta: 1.35, yHalfSpan: 3.0, thetaHalfSpan: 0.62, protrusion: 3.8 },
+  { y: -38.0, theta: -0.95, yHalfSpan: 3.8, thetaHalfSpan: 0.72, protrusion: 3.6 },
+  { y: -64.0, theta: 0.60, yHalfSpan: 5.0, thetaHalfSpan: 0.85, protrusion: 3.4 },
 ];
 
-function createLimestoneTextures(): { map: THREE.CanvasTexture; bumpMap: THREE.CanvasTexture } {
+interface LimestoneMaps {
+  map: THREE.CanvasTexture;
+  normalMap: THREE.CanvasTexture;
+  roughnessMap: THREE.CanvasTexture;
+}
+
+/**
+ * Generates seamless 512x512 procedural limestone albedo, tangent-space normal map,
+ * and wet-specular roughness map (0.52..0.74 variation) with strong horizontal strata.
+ */
+function createLimestoneTextures(): LimestoneMaps {
   const size = 512;
+  const heights = new Float32Array(size * size);
 
   const albedoCanvas = document.createElement('canvas');
   albedoCanvas.width = size;
   albedoCanvas.height = size;
   const aCtx = albedoCanvas.getContext('2d')!;
 
-  const bumpCanvas = document.createElement('canvas');
-  bumpCanvas.width = size;
-  bumpCanvas.height = size;
-  const bCtx = bumpCanvas.getContext('2d')!;
+  const normalCanvas = document.createElement('canvas');
+  normalCanvas.width = size;
+  normalCanvas.height = size;
+  const nCtx = normalCanvas.getContext('2d')!;
+
+  const roughCanvas = document.createElement('canvas');
+  roughCanvas.width = size;
+  roughCanvas.height = size;
+  const rCtx = roughCanvas.getContext('2d')!;
 
   const aImg = aCtx.createImageData(size, size);
-  const bImg = bCtx.createImageData(size, size);
+  const nImg = nCtx.createImageData(size, size);
+  const rImg = rCtx.createImageData(size, size);
 
-  // Tileable periodic noise using 4D-like circular projection into 3D space
   const twoPi = Math.PI * 2;
   for (let py = 0; py < size; py++) {
     const v = py / size;
@@ -124,55 +144,116 @@ function createLimestoneTextures(): { map: THREE.CanvasTexture; bumpMap: THREE.C
       const cx = Math.cos(ax);
       const sx = Math.sin(ax);
 
-      // Horizontal sedimentary limestone striations + fine karst pitting
-      const strata = valueNoise3D(cx * 1.4, cy * 5.2 + sy * 5.2, sx * 1.4);
-      const mid = valueNoise3D(cx * 3.8 + 4.1, cy * 6.5 + 1.3, sx * 3.8 + sy * 3.8);
-      const fine = valueNoise3D(cx * 11.0 + sy * 5.0, cy * 11.0 - sx * 5.0, sx * 11.0 + cy * 5.0);
-      const pit = Math.abs(valueNoise3D(cx * 7.5 - 2.3, sy * 9.5 + 6.1, sx * 7.5 + cy * 7.5));
+      // Sedimentary horizontal bedding planes warped gently by low-freq noise
+      const warp = valueNoise3D(cx * 1.6, cy * 1.6 + sy * 1.2, sx * 1.6) * 0.65;
+      const strataWave = Math.sin(v * twoPi * 7.0 + warp * 2.4);
+      const strataStep = Math.sin(v * twoPi * 14.0 + warp * 3.1) * 0.5 + 0.5;
+      // Sharp horizontal fracture seams
+      const seamRaw = Math.abs(Math.sin(v * twoPi * 5.0 + warp * 1.7));
+      const crack = 1.0 - Math.min(1.0, seamRaw * 6.5);
 
-      const height = 0.5 + strata * 0.22 + mid * 0.16 + fine * 0.09 - (1.0 - pit) * 0.14;
-      const hClamped = Math.max(0, Math.min(1, height));
+      // Multi-octave rocky karst pitting & grain
+      const macro = valueNoise3D(cx * 2.2 + 1.7, cy * 4.5 + sy * 3.5, sx * 2.2 - 0.9);
+      const mid = valueNoise3D(cx * 5.5 + 4.1, cy * 8.2 + 1.3, sx * 5.5 + sy * 4.2);
+      const fine = valueNoise3D(cx * 14.0 + sy * 6.0, cy * 14.0 - sx * 6.0, sx * 14.0 + cy * 6.0);
+      const pit = Math.abs(valueNoise3D(cx * 9.5 - 2.3, sy * 11.5 + 6.1, sx * 9.5 + cy * 8.0));
+      const verticalDrip = valueNoise3D(cx * 6.0 - 3.0, cy * 1.3 + 2.0, sx * 6.0 + 4.0);
 
-      // Wet dark limestone grain (multiplied by vertex colors centered around #2a2824)
-      const shade = 0.72 + hClamped * 0.52;
-      const warmTint = strata * 8;
+      const h =
+        0.5 +
+        strataWave * 0.18 +
+        (strataStep - 0.5) * 0.12 +
+        macro * 0.15 +
+        mid * 0.11 +
+        fine * 0.06 -
+        (1.0 - pit) * 0.11 -
+        crack * 0.16;
+      const hClamped = Math.max(0, Math.min(1, h));
+      heights[py * size + px] = hClamped;
+
       const idx = (py * size + px) * 4;
 
-      aImg.data[idx] = Math.max(0, Math.min(255, Math.round(212 * shade + warmTint)));
-      aImg.data[idx + 1] = Math.max(0, Math.min(255, Math.round(206 * shade + warmTint * 0.6)));
-      aImg.data[idx + 2] = Math.max(0, Math.min(255, Math.round(196 * shade - warmTint * 0.4)));
+      // Albedo: layered karst mineral tones (multiplied by dark wet limestone vertex colors)
+      const bandShade = 0.72 + hClamped * 0.48 - crack * 0.18;
+      const warmShift = strataWave * 12 + (strataStep - 0.5) * 8;
+      const calcite = Math.max(0, verticalDrip - 0.25) * 24;
+      aImg.data[idx] = Math.max(0, Math.min(255, Math.round(205 * bandShade + warmShift + calcite)));
+      aImg.data[idx + 1] = Math.max(0, Math.min(255, Math.round(200 * bandShade + warmShift * 0.6 + calcite)));
+      aImg.data[idx + 2] = Math.max(0, Math.min(255, Math.round(188 * bandShade - warmShift * 0.3 + calcite * 0.9)));
       aImg.data[idx + 3] = 255;
 
-      const bVal = Math.round(hClamped * 255);
-      bImg.data[idx] = bVal;
-      bImg.data[idx + 1] = bVal;
-      bImg.data[idx + 2] = bVal;
-      bImg.data[idx + 3] = 255;
+      // Wet specular roughness variation in [0.54..0.72]: slick wet mineral faces vs gritty crevices
+      const wetFilm = 0.5 + 0.5 * verticalDrip;
+      const roughVal = 0.70 - hClamped * 0.10 - wetFilm * 0.08 + crack * 0.08;
+      const rByte = Math.max(134, Math.min(194, Math.round(roughVal * 255)));
+      rImg.data[idx] = rByte;
+      rImg.data[idx + 1] = rByte;
+      rImg.data[idx + 2] = rByte;
+      rImg.data[idx + 3] = 255;
+    }
+  }
+
+  // Sobel tangent-space normal map from heightfield (smooth karst relief without noisy black speckles)
+  const strength = 3.1;
+  for (let py = 0; py < size; py++) {
+    const ym1 = (py - 1 + size) % size;
+    const yp1 = (py + 1) % size;
+    for (let px = 0; px < size; px++) {
+      const xm1 = (px - 1 + size) % size;
+      const xp1 = (px + 1) % size;
+
+      const tl = heights[ym1 * size + xm1]!;
+      const t = heights[ym1 * size + px]!;
+      const tr = heights[ym1 * size + xp1]!;
+      const l = heights[py * size + xm1]!;
+      const r = heights[py * size + xp1]!;
+      const bl = heights[yp1 * size + xm1]!;
+      const b = heights[yp1 * size + px]!;
+      const br = heights[yp1 * size + xp1]!;
+
+      const dx = (tr + 2 * r + br - (tl + 2 * l + bl)) * strength;
+      const dy = (bl + 2 * b + br - (tl + 2 * t + tr)) * strength;
+      const dz = 1.0;
+      const invLen = 1.0 / Math.hypot(dx, dy, dz);
+
+      const idx = (py * size + px) * 4;
+      nImg.data[idx] = Math.round((-dx * invLen * 0.5 + 0.5) * 255);
+      nImg.data[idx + 1] = Math.round((-dy * invLen * 0.5 + 0.5) * 255);
+      nImg.data[idx + 2] = Math.round((dz * invLen * 0.5 + 0.5) * 255);
+      nImg.data[idx + 3] = 255;
     }
   }
 
   aCtx.putImageData(aImg, 0, 0);
-  bCtx.putImageData(bImg, 0, 0);
+  nCtx.putImageData(nImg, 0, 0);
+  rCtx.putImageData(rImg, 0, 0);
 
   const map = new THREE.CanvasTexture(albedoCanvas);
   map.wrapS = THREE.RepeatWrapping;
   map.wrapT = THREE.RepeatWrapping;
-  map.repeat.set(10, 22);
+  map.repeat.set(12, 19);
   map.colorSpace = THREE.SRGBColorSpace;
   map.anisotropy = 4;
 
-  const bumpMap = new THREE.CanvasTexture(bumpCanvas);
-  bumpMap.wrapS = THREE.RepeatWrapping;
-  bumpMap.wrapT = THREE.RepeatWrapping;
-  bumpMap.repeat.set(10, 22);
+  const normalMap = new THREE.CanvasTexture(normalCanvas);
+  normalMap.wrapS = THREE.RepeatWrapping;
+  normalMap.wrapT = THREE.RepeatWrapping;
+  normalMap.repeat.set(12, 19);
+  normalMap.anisotropy = 4;
 
-  return { map, bumpMap };
+  const roughnessMap = new THREE.CanvasTexture(roughCanvas);
+  roughnessMap.wrapS = THREE.RepeatWrapping;
+  roughnessMap.wrapT = THREE.RepeatWrapping;
+  roughnessMap.repeat.set(12, 19);
+  roughnessMap.anisotropy = 4;
+
+  return { map, normalMap, roughnessMap };
 }
 
 export function buildSandboxShaft(): SandboxShaftResult {
-  const radialSegs = 96;
-  const verticalSegs = 240;
-  const shaftDepth = 120.0; // y = 0 down to y = -120, floorless
+  const radialSegs = 112;
+  const verticalSegs = 260;
+  const shaftDepth = 135.0; // y = 0 down to y = -135m, completely floorless
 
   const cols = radialSegs + 1;
   const rows = verticalSegs + 1;
@@ -182,92 +263,118 @@ export function buildSandboxShaft(): SandboxShaftResult {
   const colors = new Float32Array(vertCount * 3);
   const uvs = new Float32Array(vertCount * 2);
 
-  // Base dark wet limestone #2a2824 in linear space
-  const baseColor = new THREE.Color(0x2a2824);
-  const paleCalcite = new THREE.Color(0x4b453b);
-  const darkCrevice = new THREE.Color(0x0f100f);
+  // Wet dark karst limestone palette (tuned for zero-ambient grazing torchlight + FogExp2 black)
+  const baseColor = new THREE.Color(0x47433a);
+  const paleStrata = new THREE.Color(0x827866);
+  const darkCrevice = new THREE.Color(0x141615);
   const tempColor = new THREE.Color();
 
   for (let r = 0; r < rows; r++) {
-    const v = r / verticalSegs; // 0 at top (y=0), 1 at bottom (y=-120)
+    const v = r / verticalSegs; // 0 at surface (y=0), 1 at bottom (y=-135)
     const yBase = -v * shaftDepth;
 
-    // Upper throat ~16m wide expanding smoothly below -24m toward a ~22m wide bottomless pit
-    const funnelFlare = 1.0 / (1.0 + Math.exp(-(v - 0.22) * 14.0));
-    const depthProfile = 8.0 + 3.0 * funnelFlare + Math.sin(v * Math.PI * 5.0) * 0.55;
+    // Vast elliptical karst shaft: ~26m x 50m around -25m, flaring into a 38m x 60m bottomless abyss below -34m
+    const funnelFlare = 1.0 / (1.0 + Math.exp(-(v - 0.27) * 10.0));
+    const rxBase = 13.0 + 6.4 * funnelFlare + Math.sin(v * Math.PI * 4.5) * 0.55;
+    const rzBase = 24.5 + 6.0 * funnelFlare + Math.cos(v * Math.PI * 3.5) * 0.7;
 
     for (let c = 0; c < cols; c++) {
       const u = c / radialSegs;
-      // Exact seam closure at c === radialSegs
       const theta = c === radialSegs ? 0 : u * Math.PI * 2;
       const cosT = Math.cos(theta);
       const sinT = Math.sin(theta);
 
-      // Elliptical karst cross-section elongated slightly along Z (~17m x 22m wide)
-      const twist = theta + v * 1.4;
-      const ellipse = 1.0 - 0.14 * Math.cos(twist * 2.0) + 0.05 * Math.sin(twist * 3.0 + 1.1);
-      let radius = depthProfile * ellipse;
+      // Base elliptical perimeter point before multi-octave karst displacement
+      const baseX = cosT * rxBase;
+      const baseZ = sinT * rzBase;
+      const baseR = Math.hypot(baseX, baseZ);
+      const nxOut = baseX / baseR;
+      const nzOut = baseZ / baseR;
 
-      // Sample seamless 3D noise on cylindrical surface coordinates
-      const sx = cosT * 9.0;
-      const sz = sinT * 9.0;
+      // Seamless 3D coordinates for rock displacement
+      const sx = nxOut * 14.0;
+      const sz = nzOut * 14.0;
 
-      // Large cavernous bulges & overhangs
-      const macroNoise = fbm3D(sx * 0.09, yBase * 0.055, sz * 0.09, 3);
-      // Horizontal limestone strata shelves (compressed vertically)
-      const strataNoise = fbm3D(sx * 0.16 + 13.7, yBase * 0.28, sz * 0.16 - 5.2, 3);
-      // Craggy fractured karst ridges
-      const ridgeRaw = 1.0 - Math.abs(valueNoise3D(sx * 0.30 - 3.1, yBase * 0.20 + 7.4, sz * 0.30 + 9.2));
-      const ridgeNoise = (ridgeRaw * ridgeRaw - 0.35) * 1.45;
+      // 1) Large cavernous undulations
+      const macroNoise = fbm3D(sx * 0.085, yBase * 0.048, sz * 0.085, 4);
+      // 2) Prominent horizontal sedimentary strata shelves (stepped horizontal ledges)
+      const strataWarp = fbm3D(sx * 0.12 + 5.1, yBase * 0.07, sz * 0.12 - 3.7, 2) * 1.4;
+      const strataBand = Math.sin(yBase * 0.92 + strataWarp) * 0.65 + Math.sin(yBase * 2.15 + strataWarp * 1.4) * 0.35;
+      const strataNoise = fbm3D(sx * 0.15 + 13.7, yBase * 0.34, sz * 0.15 - 5.2, 3);
+      // 3) Sharp fractured karst ridges & crevices
+      const ridgeRaw = 1.0 - Math.abs(valueNoise3D(sx * 0.26 - 3.1, yBase * 0.18 + 7.4, sz * 0.26 + 9.2));
+      const ridgeNoise = (ridgeRaw * ridgeRaw - 0.36) * 1.75;
+      // 4) Fine craggy relief
+      const fineCrag = valueNoise3D(sx * 0.52 + 2.3, yBase * 0.55 - 4.1, sz * 0.52 + 1.8) * 0.42;
 
-      radius += macroNoise * 2.25 + strataNoise * 1.35 + ridgeNoise * 1.05;
+      let displacement =
+        macroNoise * 2.4 +
+        strataBand * 0.85 +
+        strataNoise * 1.35 +
+        ridgeNoise * 1.15 +
+        fineCrag;
 
-      // Apply explicit sculpted ledges near top & upper/mid shaft
+      // Sculpted overhanging rock ledges
       let ledgeStrength = 0;
       for (let i = 0; i < LEDGES.length; i++) {
         const ledge = LEDGES[i]!;
         const dy = (yBase - ledge.y) / ledge.yHalfSpan;
-        if (Math.abs(dy) >= 1.3) continue;
+        if (Math.abs(dy) >= 1.35) continue;
         const dt = angleDiff(theta, ledge.theta) / ledge.thetaHalfSpan;
-        if (Math.abs(dt) >= 1.3) continue;
+        if (Math.abs(dt) >= 1.35) continue;
 
         const distSq = dy * dy + dt * dt;
-        if (distSq < 1.69) {
-          // Smooth asymmetric overhang profile (steeper undercut below, broader shelf above)
-          const asymY = dy < 0 ? dy * 1.25 : dy * 0.88;
-          const weight = Math.exp(-(asymY * asymY * 1.9 + dt * dt * 1.8));
-          // Add craggy edge roughness to the ledge lip
-          const edgeCrag = 0.85 + 0.3 * valueNoise3D(sx * 0.4, yBase * 0.4, sz * 0.4);
-          const push = ledge.protrusion * weight * edgeCrag;
-          radius -= push;
+        if (distSq < 1.82) {
+          const asymY = dy < 0 ? dy * 1.35 : dy * 0.82;
+          const weight = Math.exp(-(asymY * asymY * 1.85 + dt * dt * 1.75));
+          const edgeCrag = 0.82 + 0.35 * valueNoise3D(sx * 0.38, yBase * 0.42, sz * 0.38);
+          displacement -= ledge.protrusion * weight * edgeCrag;
           ledgeStrength = Math.max(ledgeStrength, weight);
         }
       }
 
-      // Guarantee open central abyssal drop (never encroach within 4.4m of the center axis)
-      // so the diver starts cleanly in open water and looking straight down sees pure void
-      radius = Math.max(4.4, Math.min(12.2, radius));
+      // Keep spawn corridor around (-9.8, -25, +6) cleanly unobstructed (~3.1m-4.0m off the -X wall)
+      const pxRaw = baseX + nxOut * displacement;
+      const pzRaw = baseZ + nzOut * displacement;
+      const dxSpawn = pxRaw - -9.8;
+      const dzSpawn = pzRaw - 6.0;
+      const dySpawn = (yBase - -25.0) * 0.45;
+      const distToSpawn = Math.hypot(dxSpawn, dySpawn, dzSpawn);
+      let finalX = pxRaw;
+      let finalZ = pzRaw;
+      if (distToSpawn < 3.15) {
+        const pushOut = 3.15 - distToSpawn;
+        finalX += nxOut * pushOut;
+        finalZ += nzOut * pushOut;
+      }
 
-      // Subtle vertical displacement on strata overhangs (bounded so adjacent rings never cross)
-      const yOffset = Math.max(-0.18, Math.min(0.18, strataNoise * 0.16 - ledgeStrength * 0.12));
+      // Clamp inner void radius so center chasm always remains wide and bottomless
+      const finalR = Math.hypot(finalX, finalZ);
+      if (finalR < 9.5) {
+        const scale = 9.5 / Math.max(0.001, finalR);
+        finalX *= scale;
+        finalZ *= scale;
+      }
+
+      // Subtle vertical bedding-plane shift (bounded so rings never fold)
+      const yOffset = Math.max(-0.20, Math.min(0.20, strataBand * 0.14 - ledgeStrength * 0.14));
       const y = r === 0 ? 0 : yBase + yOffset;
 
       const idx = r * cols + c;
       const p3 = idx * 3;
-      positions[p3] = cosT * radius;
+      positions[p3] = finalX;
       positions[p3 + 1] = y;
-      positions[p3 + 2] = sinT * radius;
+      positions[p3 + 2] = finalZ;
 
       uvs[idx * 2] = u;
       uvs[idx * 2 + 1] = v;
 
-      // Limestone vertex color variation: pale strata bands + recessed dark crevices
-      const band = Math.max(0, Math.min(1, 0.5 + strataNoise * 0.75));
-      const cavity = Math.max(0, Math.min(1, (radius - 7.5) * 0.16 - macroNoise * 0.35));
-      tempColor.copy(baseColor).lerp(paleCalcite, band * 0.38);
-      tempColor.lerp(darkCrevice, Math.max(0, Math.min(0.65, cavity * 0.55)));
-      // Slight mineral darkening with extreme depth
-      const depthDark = 1.0 - v * 0.22;
+      // Distinct horizontal sedimentary color banding + dark recessed fissures
+      const band = Math.max(0, Math.min(1, 0.5 + strataBand * 0.45 + strataNoise * 0.4));
+      const crevice = Math.max(0, Math.min(1, (-ridgeNoise * 0.38) + Math.max(0, displacement * 0.12)));
+      tempColor.copy(baseColor).lerp(paleStrata, band * 0.52);
+      tempColor.lerp(darkCrevice, Math.max(0, Math.min(0.7, crevice * 0.65)));
+      const depthDark = 1.0 - v * 0.18;
       colors[p3] = tempColor.r * depthDark;
       colors[p3 + 1] = tempColor.g * depthDark;
       colors[p3 + 2] = tempColor.b * depthDark;
@@ -286,7 +393,6 @@ export function buildSandboxShaft(): SandboxShaftResult {
       const cIdx = r * cols + (c + 1);
       const d = (r + 1) * cols + (c + 1);
 
-      // Inward-facing winding: (b - a) x (cIdx - a) points toward central axis (0, y, 0)
       indices[ptr++] = a;
       indices[ptr++] = b;
       indices[ptr++] = cIdx;
@@ -304,7 +410,7 @@ export function buildSandboxShaft(): SandboxShaftResult {
   geometry.setIndex(new THREE.BufferAttribute(indices, 1));
   geometry.computeVertexNormals();
 
-  // Stitch lighting normals smoothly across the radial seam (col 0 === col radialSegs)
+  // Stitch normals smoothly across radial seam
   const normalAttr = geometry.getAttribute('normal') as THREE.BufferAttribute;
   for (let r = 0; r < rows; r++) {
     const i0 = r * cols;
@@ -318,16 +424,17 @@ export function buildSandboxShaft(): SandboxShaftResult {
   }
   normalAttr.needsUpdate = true;
 
-  const { map, bumpMap } = createLimestoneTextures();
+  const { map, normalMap, roughnessMap } = createLimestoneTextures();
 
   const material = new THREE.MeshStandardMaterial({
     color: 0xffffff,
     vertexColors: true,
     map,
-    bumpMap,
-    bumpScale: 0.28,
-    roughness: 0.85,
-    metalness: 0.0,
+    normalMap,
+    normalScale: new THREE.Vector2(1.18, 1.18),
+    roughnessMap,
+    roughness: 1.0, // roughnessMap modulates directly into wet limestone range ~0.54..0.72
+    metalness: 0.05,
     side: THREE.FrontSide,
   });
 
@@ -336,13 +443,13 @@ export function buildSandboxShaft(): SandboxShaftResult {
   shaftMesh.receiveShadow = true;
   shaftMesh.castShadow = true;
 
-  // Faint dark teal water surface disk at y = 0 (visible only dimly when looking up from upper shaft)
-  const surfaceGeo = new THREE.CircleGeometry(10.5, 48);
-  surfaceGeo.rotateX(Math.PI / 2); // face downward (-Y)
+  // Faint dark teal water surface disk at y = 0 (far above -25m spawn; fades out via FogExp2)
+  const surfaceGeo = new THREE.CircleGeometry(26.0, 48);
+  surfaceGeo.rotateX(Math.PI / 2);
   const surfaceMat = new THREE.MeshBasicMaterial({
-    color: 0x062026,
+    color: 0x051c22,
     transparent: true,
-    opacity: 0.65,
+    opacity: 0.55,
     fog: true,
     depthWrite: false,
   });

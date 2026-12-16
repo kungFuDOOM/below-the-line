@@ -7,6 +7,7 @@ const MIN_PITCH = -80 * DEG2RAD;
 const MAX_PITCH = 70 * DEG2RAD;
 const VOID_PITCH_THRESHOLD = -25 * DEG2RAD;
 
+// Exact SPEC offsets for Explore & VoidDread
 const EXPLORE_OFFSET_X = 0.45;
 const EXPLORE_OFFSET_Y = 0.35;
 const EXPLORE_DIST = 2.8;
@@ -16,7 +17,7 @@ const VOID_OFFSET_Y = 1.1;
 const VOID_DIST = 5.2;
 const VOID_FOV = 78;
 
-const WRIST_FOV = 50;
+const WRIST_FOV = 48;
 const CAMERA_SPHERE_RADIUS = 0.25;
 const WALL_MARGIN = 0.08;
 const TIGHT_TUNNEL_THRESHOLD = 1.2;
@@ -27,8 +28,10 @@ export class ThirdPersonCamera {
   public mode: CameraMode = 'Explore';
   public voidDread = 0; // 0..1 smoothly damped weight
 
-  public yaw = 0;   // 0 faces -Z
-  public pitch = -0.06; // subtle downward gaze
+  // Default spawn heading (+0.22 rad ~ 12.5 deg left) rakes the left edge of the beam across wet
+  // stratified limestone while letting the right side of the volumetric blade slice into open abyss
+  public yaw = 0.22;
+  public pitch = -0.05;
 
   private pointerLocked = false;
   private forcePitch: number | null = null;
@@ -46,13 +49,14 @@ export class ThirdPersonCamera {
   private overDeepVoid = false;
 
   // Smoothed camera pose
-  private readonly currentPos = new THREE.Vector3(0.45, -19.65, 2.8);
-  private readonly currentLookAt = new THREE.Vector3(0, -20.2, -4.0);
+  private readonly currentPos = new THREE.Vector3(-9.35, -24.65, 8.8);
+  private readonly currentLookAt = new THREE.Vector3(-9.2, -24.6, 2.0);
   private initialized = false;
 
   // Reusable scratch vectors (zero allocations in update loop)
   private readonly aimDir = new THREE.Vector3(0, 0, -1);
   private readonly camRight = new THREE.Vector3(1, 0, 0);
+  private readonly camUp = new THREE.Vector3(0, 1, 0);
   private readonly worldUp = new THREE.Vector3(0, 1, 0);
   private readonly downDir = new THREE.Vector3(0, -1, 0);
 
@@ -65,6 +69,7 @@ export class ThirdPersonCamera {
   private readonly wristLookAt = new THREE.Vector3();
   private readonly blendedPos = new THREE.Vector3();
   private readonly blendedLookAt = new THREE.Vector3();
+  private readonly camForwardScratch = new THREE.Vector3(0, 0, -1);
   private readonly euler = new THREE.Euler(0, 0, 0, 'YXZ');
   private readonly orbitQuat = new THREE.Quaternion();
 
@@ -94,6 +99,10 @@ export class ThirdPersonCamera {
     return this.pointerLocked;
   }
 
+  public getWristBlend(): number {
+    return this.wristBlend;
+  }
+
   private handlePointerLockChange(): void {
     this.pointerLocked = document.pointerLockElement === this.domElement;
   }
@@ -114,6 +123,17 @@ export class ThirdPersonCamera {
   public getAimDirection(target: THREE.Vector3): THREE.Vector3 {
     this.euler.set(this.pitch, this.yaw, 0, 'YXZ');
     return target.set(0, 0, -1).applyEuler(this.euler).normalize();
+  }
+
+  /**
+   * Computes a world-space aim target along the active camera's forward ray
+   * so the diver's right-hand torch points directly where the camera aims.
+   */
+  public getCameraRayTarget(target: THREE.Vector3, rangeMeters = 18.0): THREE.Vector3 {
+    this.camera.getWorldDirection(this.camForwardScratch);
+    return target
+      .copy(this.camera.position)
+      .addScaledVector(this.camForwardScratch, rangeMeters);
   }
 
   public dispose(): void {
@@ -137,11 +157,33 @@ export class ThirdPersonCamera {
 
     this.voidDread = wantVoid ? 1 : 0;
     this.wristBlend = wristZoomActive ? 1 : 0;
-    this.currentDist = THREE.MathUtils.lerp(EXPLORE_DIST, VOID_DIST, this.voidDread);
     this.currentHeight = THREE.MathUtils.lerp(EXPLORE_OFFSET_Y, VOID_OFFSET_Y, this.voidDread);
     this.currentRight = EXPLORE_OFFSET_X;
-    this.initialized = false;
 
+    // Pre-compute exact unobstructed shoulder-to-ideal arm length so frame 0 lands on exact SPEC offset
+    this.euler.set(this.pitch, this.yaw, 0, 'YXZ');
+    this.orbitQuat.setFromEuler(this.euler);
+    this.aimDir.set(0, 0, -1).applyQuaternion(this.orbitQuat).normalize();
+    this.camRight.set(1, 0, 0).applyQuaternion(this.orbitQuat).normalize();
+
+    const desiredDist = THREE.MathUtils.lerp(EXPLORE_DIST, VOID_DIST, this.voidDread);
+    this.shoulderPos
+      .copy(diverPos)
+      .addScaledVector(this.camRight, 0.24)
+      .addScaledVector(this.worldUp, 0.22);
+    this.idealPos
+      .copy(diverPos)
+      .addScaledVector(this.camRight, this.currentRight)
+      .addScaledVector(this.worldUp, this.currentHeight)
+      .addScaledVector(this.aimDir, -desiredDist);
+    this.currentDist = this.idealPos.distanceTo(this.shoulderPos);
+
+    const baseFov = THREE.MathUtils.lerp(EXPLORE_FOV, VOID_FOV, this.voidDread);
+    this.currentFov = THREE.MathUtils.lerp(baseFov, WRIST_FOV, this.wristBlend);
+    this.camera.fov = this.currentFov;
+    this.camera.updateProjectionMatrix();
+
+    this.initialized = false;
     this.update(1 / 60, diverPos, collider, wristZoomActive, wristCamTargetPos, wristCamLookAt);
   }
 
@@ -184,8 +226,10 @@ export class ThirdPersonCamera {
     this.orbitQuat.setFromEuler(this.euler);
     this.aimDir.set(0, 0, -1).applyQuaternion(this.orbitQuat).normalize();
     this.camRight.set(1, 0, 0).applyQuaternion(this.orbitQuat).normalize();
+    this.camUp.crossVectors(this.camRight, this.aimDir).normalize();
 
     // 3. Target third-person spring-arm dimensions (Explore <-> VoidDread)
+    // Explore: (0.45 right, 0.35 up, 2.8 back); VoidDread: (0.45 right, 1.1 up, 5.2 back)
     const desiredDist = THREE.MathUtils.lerp(EXPLORE_DIST, VOID_DIST, this.voidDread);
     const desiredHeight = THREE.MathUtils.lerp(EXPLORE_OFFSET_Y, VOID_OFFSET_Y, this.voidDread);
 
@@ -195,7 +239,7 @@ export class ThirdPersonCamera {
       .addScaledVector(this.camRight, 0.24)
       .addScaledVector(this.worldUp, 0.22);
 
-    // Ideal unobstructed camera point (using smoothly damped right/height offsets)
+    // Ideal unobstructed camera point
     this.idealPos
       .copy(diverPos)
       .addScaledVector(this.camRight, this.currentRight)
@@ -223,7 +267,6 @@ export class ThirdPersonCamera {
       maxSafeArmLen = Math.max(0.28, sphereHit.distance - WALL_MARGIN);
       if (maxSafeArmLen < TIGHT_TUNNEL_THRESHOLD) {
         inTightTunnel = true;
-        // Clamp TightTunnel desired framing into [0.85, 1.2] while never penetrating wall
         targetArmLen = Math.min(
           maxSafeArmLen,
           THREE.MathUtils.clamp(maxSafeArmLen, TIGHT_TUNNEL_MIN_DESIRED, TIGHT_TUNNEL_THRESHOLD)
@@ -237,7 +280,6 @@ export class ThirdPersonCamera {
     const distLambda = targetArmLen < this.currentDist ? 14.0 : 4.2;
     const distAlpha = 1 - Math.exp(-distLambda * dt);
     this.currentDist += (targetArmLen - this.currentDist) * distAlpha;
-    // Hard-clamp final arm length to maxSafeArmLen so camera NEVER clips through rock
     if (this.currentDist > maxSafeArmLen) {
       this.currentDist = maxSafeArmLen;
     }
@@ -257,10 +299,28 @@ export class ThirdPersonCamera {
       .copy(this.shoulderPos)
       .addScaledVector(this.armDir, this.currentDist);
 
-    // Look at a point 4m ahead along aim so the diver sits in the lower-left third
-    this.idealLookAt.copy(diverPos).addScaledVector(this.aimDir, 4.0);
+    // Look 4m ahead along the aim ray:
+    // - In Explore: shifted slightly right/up over the diver's right shoulder so the horizontal prone
+    //   diver sits cleanly in the lower-left third and never blocks the dive light beam.
+    // - In VoidDread: pitched deeper downward below the diver into the bottomless abyss so the small
+    //   suspended diver floats in the upper frame while the torch blade plunges down into pure black.
+    const lookRightShift = THREE.MathUtils.lerp(
+      THREE.MathUtils.lerp(1.18, 0.42, tightRatio),
+      0.16,
+      this.voidDread
+    );
+    const lookUpShift = THREE.MathUtils.lerp(
+      THREE.MathUtils.lerp(0.68, 0.25, tightRatio),
+      -4.9,
+      this.voidDread
+    );
+    this.idealLookAt
+      .copy(diverPos)
+      .addScaledVector(this.aimDir, 4.0)
+      .addScaledVector(this.camRight, lookRightShift)
+      .addScaledVector(this.worldUp, lookUpShift);
 
-    // 5. WristZoom camera pose (BVH-guarded so wrist close-up also never clips rock)
+    // 5. WristZoom camera pose (BVH-guarded so wrist close-up never clips rock)
     this.wristCamPos.copy(wristCamTargetPos);
     this.wristLookAt.copy(wristCamLookAt);
     if (this.wristBlend > 0.01) {

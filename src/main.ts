@@ -26,8 +26,8 @@ const SANDBOX_CONFIG: LevelConfig = {
   location: 'Floorless Limestone Shaft',
   fogColor: 0x000000,
   fogDensity: 0.042,
-  startDepthMeters: 20,
-  maxDepthMeters: 120,
+  startDepthMeters: 25,
+  maxDepthMeters: 135,
   wristDisplayStyle: 'analog1973',
 };
 
@@ -102,12 +102,13 @@ function bootstrap(): void {
     controller.setForceWristZoom(true);
   }
   if (forceLookDown) {
-    tpCamera.setForcedPitchDeg(-45);
+    tpCamera.setForcedPitchDeg(-52);
   }
 
   // Initial pose settlement so frame 0 renders cleanly (including URL-param screenshots)
   const wristCamPos = new THREE.Vector3();
   const wristLookAt = new THREE.Vector3();
+  const camRayTarget = new THREE.Vector3();
   diverRig.root.position.copy(controller.position);
   animator.snapToPose(tpCamera.yaw, tpCamera.pitch, forceWrist);
   diverRig.getWristCameraTargets(wristCamPos, wristLookAt);
@@ -118,7 +119,17 @@ function bootstrap(): void {
     wristCamPos,
     wristLookAt
   );
-  abyssRig.update(0, camera, gearDisplay.activeLedColor, gearDisplay.activeLedPulse);
+  // Second pass aligns the right-hand torch directly onto the settled camera's forward ray
+  const initialRayRange = tpCamera.voidDread > 0.5 ? 13.0 : 18.0;
+  tpCamera.getCameraRayTarget(camRayTarget, initialRayRange);
+  animator.snapToPose(tpCamera.yaw, tpCamera.pitch, forceWrist, camRayTarget);
+  abyssRig.update(
+    0,
+    camera,
+    gearDisplay.activeLedColor,
+    gearDisplay.activeLedPulse,
+    tpCamera.getWristBlend()
+  );
 
   // --- Click-to-start overlay (requests pointer lock + unlocks Web Audio) ---
   let started = false;
@@ -250,8 +261,10 @@ function bootstrap(): void {
     interpPos.lerpVectors(controller.previousPosition, controller.position, alpha);
     diverRig.root.position.copy(interpPos);
 
-    // 3. Update articulated diver procedural animation & world transforms
-    animator.update(frameDt, controller, tpCamera.yaw, tpCamera.pitch);
+    // 3. Update articulated diver procedural animation & world transforms (torch tracks camera forward ray)
+    const rayRange = THREE.MathUtils.lerp(18.0, 13.0, tpCamera.voidDread);
+    tpCamera.getCameraRayTarget(camRayTarget, rayRange);
+    animator.update(frameDt, controller, tpCamera.yaw, tpCamera.pitch, camRayTarget);
 
     // 4. Update dynamic third-person camera (Explore / TightTunnel / VoidDread / WristZoom)
     diverRig.getWristCameraTargets(wristCamPos, wristLookAt);
@@ -265,7 +278,7 @@ function bootstrap(): void {
     );
 
     // Gently boost wrist analog phosphor glow when zoomed in so gauges read cleanly in total dark
-    const targetConsoleEmissive = controller.wristZoomHeld ? 0.92 : 0.52;
+    const targetConsoleEmissive = controller.wristZoomHeld ? 0.96 : 0.52;
     diverRig.wristDisplayMaterial.emissiveIntensity +=
       (targetConsoleEmissive - diverRig.wristDisplayMaterial.emissiveIntensity) *
       Math.min(1, 8 * frameDt);
@@ -279,7 +292,8 @@ function bootstrap(): void {
       controller.physiology.depthFt,
       tpCamera.yaw,
       controller.physiology.panic,
-      controller.breath
+      controller.breath,
+      controller.isPanicKicking
     );
 
     // 6. Update abyss lighting, volumetric beam cone & torch-lit marine snow
@@ -287,7 +301,8 @@ function bootstrap(): void {
       elapsedSec,
       camera,
       gearDisplay.activeLedColor,
-      gearDisplay.activeLedPulse
+      gearDisplay.activeLedPulse,
+      tpCamera.getWristBlend()
     );
 
     // 7. Update procedural Web Audio (regulator breathing, bubbles, 36/38.5Hz void drone)
@@ -313,6 +328,7 @@ function bootstrap(): void {
     debugState.panic = Number(controller.physiology.panic.toFixed(3));
     debugState.heartRateBpm = Math.round(controller.physiology.heartRateBpm);
     debugState.torchMode = abyssRig.torchMode;
+    debugState.drawCalls = renderer.info.render.calls;
   };
 
   requestAnimationFrame(tick);

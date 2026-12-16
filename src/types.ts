@@ -56,4 +56,5 @@ export interface BtlDebugState {
   panic: number;
   heartRateBpm: number;
   torchMode: TorchMode;
+  drawCalls?: number;
 }

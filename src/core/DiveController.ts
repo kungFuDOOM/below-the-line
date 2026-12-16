@@ -24,8 +24,8 @@ export interface BreathState {
 }
 
 export class DiveController {
-  public readonly position = new THREE.Vector3(0, -20, 0);
-  public readonly previousPosition = new THREE.Vector3(0, -20, 0);
+  public readonly position = new THREE.Vector3(-9.8, -25, 6.0);
+  public readonly previousPosition = new THREE.Vector3(-9.8, -25, 6.0);
   public readonly velocity = new THREE.Vector3(0, 0, 0);
   public readonly bodyForward = new THREE.Vector3(0, 0, -1);
 
@@ -70,13 +70,13 @@ export class DiveController {
   private readonly boundKeyUp: (e: KeyboardEvent) => void;
   private readonly boundBlur: () => void;
 
-  constructor(startY = -20, startX = 0.5, startZ = 4.2) {
+  constructor(startY = -25, startX = -9.8, startZ = 6.0) {
     this.position.set(startX, startY, startZ);
     this.previousPosition.copy(this.position);
 
     const startDepthFt = Math.max(0, -startY * METERS_TO_FEET);
     const startAta = 1.0 + startDepthFt / 33.0;
-    // Start near-neutral at -20m (tiny negative bias for subtle suspended stillness)
+    // Start near-neutral at -25m (tiny negative bias for subtle suspended stillness)
     this.bcdAirVolume = NEUTRAL_VOL * startAta * 0.996;
 
     this.tank = {
@@ -308,7 +308,7 @@ export class DiveController {
 
     // --- Panic, Heart Rate & Gas Burn ---
     if (this.isPanicKicking) {
-      this.physiology.panic = Math.min(1.0, this.physiology.panic + 0.36 * dt);
+      this.physiology.panic = Math.min(1.0, this.physiology.panic + 0.52 * dt);
     } else if (this.isCalmBreathing) {
       this.physiology.panic = Math.max(0.0, this.physiology.panic - 0.30 * dt);
     } else {

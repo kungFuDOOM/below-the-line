@@ -3,7 +3,7 @@ import type { DiverRig } from './DiverRig';
 import type { BreathState } from '../core/DiveController';
 
 const LED_SEGMENTS = 10;
-const BUBBLE_COUNT = 200;
+const BUBBLE_COUNT = 420;
 const WRIST_REDRAW_INTERVAL = 0.1; // ~10 Hz (never redraw every frame)
 
 export class DiegeticGearDisplay {
@@ -48,7 +48,7 @@ export class DiegeticGearDisplay {
 
   constructor(rig: DiverRig, scene: THREE.Scene) {
     // --- Build Back-Tank PSI LED Bar (10 segments inside 1 InstancedMesh) ---
-    const segGeo = new THREE.BoxGeometry(0.042, 0.015, 0.020);
+    const segGeo = new THREE.BoxGeometry(0.050, 0.017, 0.022);
     const segMat = new THREE.MeshBasicMaterial({
       color: 0xffffff,
       toneMapped: false,
@@ -87,17 +87,19 @@ export class DiegeticGearDisplay {
     rig.wristDisplayMaterial.emissiveMap = this.wristTexture;
     rig.wristDisplayMaterial.needsUpdate = true;
 
-    // Initial draw so frame 0 (?wrist=1) immediately has crisp analog dials
-    this.drawAnalogWristConsole(65.6, 3000, 3000, 0);
+    // Initial draw so frame 0 (?wrist=1) immediately has crisp analog dials (at -25m = 82 ft)
+    this.drawAnalogWristConsole(82.0, 3000, 3000, 0.22);
 
-    // --- Build Exhaust Bubble InstancedMesh (200 bubbles, 1 draw call) ---
+    // --- Build Exhaust Bubble InstancedMesh (420 bubbles, 1 draw call) ---
     const bubbleGeo = new THREE.IcosahedronGeometry(1.0, 1);
     const bubbleMat = new THREE.MeshStandardMaterial({
-      color: 0xd4eef5,
+      color: 0xf2fcff,
+      emissive: new THREE.Color(0x88b8c8),
+      emissiveIntensity: 0.78,
       roughness: 0.12,
-      metalness: 0.15,
+      metalness: 0.10,
       transparent: true,
-      opacity: 0.48,
+      opacity: 0.78,
       depthWrite: false,
     });
     this.bubbleMesh = new THREE.InstancedMesh(bubbleGeo, bubbleMat, BUBBLE_COUNT);
@@ -123,7 +125,8 @@ export class DiegeticGearDisplay {
     depthFt: number,
     headingRad: number,
     panic: number,
-    breath: BreathState
+    breath: BreathState,
+    isPanicKicking = false
   ): void {
     this.elapsed += dt;
     if (depthFt > this.maxDepthFtRecorded) {
@@ -141,7 +144,7 @@ export class DiegeticGearDisplay {
     }
 
     // 3. Update & Spawn Mouthpiece Exhaust Bubbles
-    this.updateBubbles(dt, rig, panic, breath);
+    this.updateBubbles(dt, rig, panic, breath, isPanicKicking);
   }
 
   private updatePsiLedBar(psi: number, maxPsi: number): void {
@@ -182,20 +185,29 @@ export class DiegeticGearDisplay {
     dt: number,
     rig: DiverRig,
     panic: number,
-    breath: BreathState
+    breath: BreathState,
+    isPanicKicking: boolean
   ): void {
     rig.mouthpieceEmitter.getWorldPosition(this.emitterPos);
 
-    // Spawn bursts on exhale: calm = spaced plumes (~18/s), panic = violent torrents (~68/s)
-    if (breath.isExhaling && breath.exhaleIntensity > 0.08) {
-      const rate = THREE.MathUtils.lerp(18, 68, panic) * breath.exhaleIntensity;
+    // Calm = spaced exhale plumes (~22/s); Panic = violent churning bubble torrent (~260/s + agitated puffs)
+    const effectivePanic = isPanicKicking ? Math.max(panic, 0.85) : panic;
+    let rate = 0;
+    if (breath.isExhaling && breath.exhaleIntensity > 0.06) {
+      rate = THREE.MathUtils.lerp(22, 260, effectivePanic) * breath.exhaleIntensity;
+    }
+    if (effectivePanic > 0.15) {
+      // Dense agitated regulator bubble torrent surging continuously during panic swim
+      rate += effectivePanic * 135;
+    }
+
+    if (rate > 0.1) {
       this.bubbleSpawnAccum += rate * dt;
       while (this.bubbleSpawnAccum >= 1.0) {
         this.bubbleSpawnAccum -= 1.0;
-        this.spawnBubble(panic);
+        this.spawnBubble(effectivePanic);
       }
     } else {
-      // Occasional tiny regulator trickle bubble during pause
       this.bubbleSpawnAccum = Math.min(this.bubbleSpawnAccum, 0.25);
     }
 
@@ -269,11 +281,13 @@ export class DiegeticGearDisplay {
     this.bubblePos[i3 + 1] = this.emitterPos.y + (Math.random() - 0.5) * 0.03;
     this.bubblePos[i3 + 2] = this.emitterPos.z + (Math.random() - 0.5) * 0.03;
 
-    this.bubbleVel[i3] = side * (0.25 + Math.random() * 0.45) + (Math.random() - 0.5) * spread * 6;
-    this.bubbleVel[i3 + 1] = 0.85 + Math.random() * 0.65 + panic * 0.35;
-    this.bubbleVel[i3 + 2] = (Math.random() - 0.5) * (0.35 + panic * 0.35);
+    this.bubbleVel[i3] = side * (0.20 + Math.random() * 0.45) + (Math.random() - 0.5) * spread * 7;
+    this.bubbleVel[i3 + 1] = 0.78 + Math.random() * 0.72 + panic * 0.42;
+    this.bubbleVel[i3 + 2] = (Math.random() - 0.5) * (0.38 + panic * 0.48);
 
-    this.bubbleBaseRadius[i] = 0.012 + Math.random() * (0.022 + panic * 0.012);
+    // Varied realistic bubble sizes: mostly fine shimmering bubbles + occasional larger pockets
+    const sizeRand = Math.random();
+    this.bubbleBaseRadius[i] = 0.008 + sizeRand * sizeRand * (0.028 + panic * 0.014);
     this.bubblePhase[i] = Math.random() * Math.PI * 2;
   }
 
