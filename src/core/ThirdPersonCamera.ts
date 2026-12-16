@@ -7,33 +7,41 @@ const MIN_PITCH = -80 * DEG2RAD;
 const MAX_PITCH = 70 * DEG2RAD;
 const VOID_PITCH_THRESHOLD = -25 * DEG2RAD;
 
-// Explore framing (tank readability pass, SPEC baseline (0.45, 0.35, 2.8) @ 70deg).
-// A chase camera behind a prone diver sees the twin tanks nearly end-on; their on-screen length
-// scales with the sine of the angle between the view ray and the tank axis. That angle comes from
-// the camera's elevation over the back (grows as the arm gets SHORTER at a given height) and from
-// a sideways offset that shows the barrels three-quarter on. A lower camera would foreshorten them
-// further. So: a large right-shoulder offset (three-quarter view of the barrels) with the camera
-// height scaled to the arm so the elevation angle over the back is kept.
-// The trailing fins (~1.8m behind the root) are the binding constraint: a short arm puts them
-// almost at the lens, where perspective blows them up and splays them off the bottom-left corner.
-// The arm is therefore kept near 2.9m (fins ~1.1m from the lens) with a 54deg FOV, which holds the
-// diver at about p6 size. The look target is lowered and kept near the aim line (not shifted right)
-// so the diver sits higher and a little right of where a right-shoulder shift would put it, leaving
-// room for the fins at the bottom and left edges (including the fins-down panic kick).
-const EXPLORE_OFFSET_X = 0.92;
-const EXPLORE_OFFSET_Y = 0.80;
-const EXPLORE_DIST = 2.9;
-const EXPLORE_FOV = 54;
-// Look-ahead target height above the 4m aim point (SPEC 0.68): lowered so the fins stay in frame.
-const EXPLORE_LOOK_UP = -2.2;
-// Look-ahead sideways shift over the right shoulder (small: keeps left-edge room for the fins)
-const EXPLORE_LOOK_RIGHT = 0.05;
+// Explore framing: over-the-shoulder action camera (Dead Space / Mass Effect style).
+// The spring arm hangs off a pivot on the diver's upper back between the shoulder blades (the diver
+// is prone, so "shoulder height" means level with the body axis), not off the hip-level root. The
+// camera sits a short distance behind that pivot, a little above the tank tops and well out over the
+// right shoulder, and looks FORWARD along the aim direction with a small downward pitch (it never
+// aims at the diver). Because the view ray is parallel to the aim line, the lateral offset alone puts
+// the diver in the left third of the frame and leaves the right two thirds for the cave ahead.
+// The legs run back toward the lens and are cropped by the bottom edge, as in an on-foot OTS shot.
+// Pivot: forward of the root along the flat heading, and up from the body axis (upper back).
+const PIVOT_FORWARD = 0.3;
+const PIVOT_UP = 0.18;
+// Arm offsets from the pivot in the camera's yaw/pitch basis.
+const EXPLORE_OFFSET_X = 0.64;
+const EXPLORE_OFFSET_Y = 0.42;
+const EXPLORE_DIST = 1.8;
+const EXPLORE_FOV = 58;
+// Extra downward pitch of the view ray relative to the aim direction (degrees).
+const EXPLORE_LOOK_DOWN_DEG = 13;
+// Distance along the view ray used to build the look target.
+const LOOK_AHEAD = 8.0;
 
 // Abyssal Scale Pull-Back (SPEC values): the arm extends well past Explore and the FOV widens so
-// the diver still shrinks into a fragile silhouette over the void.
+// the diver still shrinks into a fragile silhouette over the void. Applied relative to the same
+// pivot; the look target is lerped toward the old "4m ahead, 4.9m down" abyss point.
+const VOID_OFFSET_X = 0.92;
 const VOID_OFFSET_Y = 1.1;
 const VOID_DIST = 5.2;
 const VOID_FOV = 78;
+const VOID_LOOK_AHEAD = 4.0;
+const VOID_LOOK_RIGHT = 0.16;
+const VOID_LOOK_DOWN = -4.9;
+
+// TightTunnel squeeze targets (camera tucks in low and close over the shoulder)
+const TIGHT_OFFSET_X = 0.36;
+const TIGHT_OFFSET_Y = 0.2;
 
 const WRIST_FOV = 48;
 const CAMERA_SPHERE_RADIUS = 0.25;
@@ -78,6 +86,10 @@ export class ThirdPersonCamera {
   private readonly worldUp = new THREE.Vector3(0, 1, 0);
   private readonly downDir = new THREE.Vector3(0, -1, 0);
 
+  private readonly flatForward = new THREE.Vector3(0, 0, -1);
+  private readonly lookDir = new THREE.Vector3(0, 0, -1);
+  private readonly voidLookAt = new THREE.Vector3();
+  private readonly pivotPos = new THREE.Vector3();
   private readonly shoulderPos = new THREE.Vector3();
   private readonly idealPos = new THREE.Vector3();
   private readonly idealLookAt = new THREE.Vector3();
@@ -160,6 +172,19 @@ export class ThirdPersonCamera {
   }
 
   /**
+   * Upper-back pivot the spring arm hangs from (between the shoulder blades of the prone diver),
+   * plus the sphere-cast origin just inside the right shoulder. Requires camRight to be current.
+   */
+  private computePivot(diverPos: THREE.Vector3): void {
+    this.flatForward.set(-Math.sin(this.yaw), 0, -Math.cos(this.yaw));
+    this.pivotPos
+      .copy(diverPos)
+      .addScaledVector(this.flatForward, PIVOT_FORWARD)
+      .addScaledVector(this.worldUp, PIVOT_UP);
+    this.shoulderPos.copy(this.pivotPos).addScaledVector(this.camRight, 0.2);
+  }
+
+  /**
    * Immediately settle camera weights & position (used on frame 0 or URL param startup).
    */
   public snapToState(
@@ -176,7 +201,7 @@ export class ThirdPersonCamera {
     this.voidDread = wantVoid ? 1 : 0;
     this.wristBlend = wristZoomActive ? 1 : 0;
     this.currentHeight = THREE.MathUtils.lerp(EXPLORE_OFFSET_Y, VOID_OFFSET_Y, this.voidDread);
-    this.currentRight = EXPLORE_OFFSET_X;
+    this.currentRight = THREE.MathUtils.lerp(EXPLORE_OFFSET_X, VOID_OFFSET_X, this.voidDread);
 
     // Pre-compute exact unobstructed shoulder-to-ideal arm length so frame 0 lands on exact SPEC offset
     this.euler.set(this.pitch, this.yaw, 0, 'YXZ');
@@ -185,12 +210,9 @@ export class ThirdPersonCamera {
     this.camRight.set(1, 0, 0).applyQuaternion(this.orbitQuat).normalize();
 
     const desiredDist = THREE.MathUtils.lerp(EXPLORE_DIST, VOID_DIST, this.voidDread);
-    this.shoulderPos
-      .copy(diverPos)
-      .addScaledVector(this.camRight, 0.24)
-      .addScaledVector(this.worldUp, 0.22);
+    this.computePivot(diverPos);
     this.idealPos
-      .copy(diverPos)
+      .copy(this.pivotPos)
       .addScaledVector(this.camRight, this.currentRight)
       .addScaledVector(this.worldUp, this.currentHeight)
       .addScaledVector(this.aimDir, -desiredDist);
@@ -246,20 +268,18 @@ export class ThirdPersonCamera {
     this.camRight.set(1, 0, 0).applyQuaternion(this.orbitQuat).normalize();
     this.camUp.crossVectors(this.camRight, this.aimDir).normalize();
 
-    // 3. Target third-person spring-arm dimensions (Explore <-> VoidDread)
-    // Explore: (0.92 right, 0.80 up, 2.9 back); VoidDread: (0.92 right, 1.1 up, 5.2 back)
+    // 3. Target third-person spring-arm dimensions (Explore <-> VoidDread), measured from the
+    // upper-back pivot. Explore: (0.64 right, 0.42 up, 1.8 back); VoidDread: (0.92, 1.1, 5.2)
     const desiredDist = THREE.MathUtils.lerp(EXPLORE_DIST, VOID_DIST, this.voidDread);
     const desiredHeight = THREE.MathUtils.lerp(EXPLORE_OFFSET_Y, VOID_OFFSET_Y, this.voidDread);
+    const desiredRight = THREE.MathUtils.lerp(EXPLORE_OFFSET_X, VOID_OFFSET_X, this.voidDread);
 
-    // Shoulder origin for BVH sphere-cast
-    this.shoulderPos
-      .copy(diverPos)
-      .addScaledVector(this.camRight, 0.24)
-      .addScaledVector(this.worldUp, 0.22);
+    // Upper-back pivot + shoulder origin for BVH sphere-cast
+    this.computePivot(diverPos);
 
     // Ideal unobstructed camera point
     this.idealPos
-      .copy(diverPos)
+      .copy(this.pivotPos)
       .addScaledVector(this.camRight, this.currentRight)
       .addScaledVector(this.worldUp, this.currentHeight)
       .addScaledVector(this.aimDir, -desiredDist);
@@ -305,8 +325,8 @@ export class ThirdPersonCamera {
     const tightRatio = inTightTunnel
       ? THREE.MathUtils.clamp((TIGHT_TUNNEL_THRESHOLD - this.currentDist) / 0.5, 0, 1)
       : 0;
-    const targetH = THREE.MathUtils.lerp(desiredHeight, 0.24, tightRatio);
-    const targetR = THREE.MathUtils.lerp(EXPLORE_OFFSET_X, 0.32, tightRatio);
+    const targetH = THREE.MathUtils.lerp(desiredHeight, TIGHT_OFFSET_Y, tightRatio);
+    const targetR = THREE.MathUtils.lerp(desiredRight, TIGHT_OFFSET_X, tightRatio);
 
     const offsetAlpha = 1 - Math.exp(-5.0 * dt);
     this.currentHeight += (targetH - this.currentHeight) * offsetAlpha;
@@ -317,26 +337,24 @@ export class ThirdPersonCamera {
       .copy(this.shoulderPos)
       .addScaledVector(this.armDir, this.currentDist);
 
-    // Look 4m ahead along the aim ray:
-    // - In Explore: shifted slightly right/up over the diver's right shoulder so the horizontal prone
-    //   diver sits cleanly in the lower-left third and never blocks the dive light beam.
-    // - In VoidDread: pitched deeper downward below the diver into the bottomless abyss so the small
-    //   suspended diver floats in the upper frame while the torch blade plunges down into pure black.
-    const lookRightShift = THREE.MathUtils.lerp(
-      THREE.MathUtils.lerp(EXPLORE_LOOK_RIGHT, 0.42, tightRatio),
-      0.16,
-      this.voidDread
-    );
-    const lookUpShift = THREE.MathUtils.lerp(
-      THREE.MathUtils.lerp(EXPLORE_LOOK_UP, 0.25, tightRatio),
-      -4.9,
-      this.voidDread
-    );
-    this.idealLookAt
-      .copy(diverPos)
-      .addScaledVector(this.aimDir, 4.0)
-      .addScaledVector(this.camRight, lookRightShift)
-      .addScaledVector(this.worldUp, lookUpShift);
+    // Look target:
+    // - Explore / TightTunnel: straight ahead from the resolved camera point along the aim ray,
+    //   pitched down a few degrees. The view ray runs parallel to the aim line past the right
+    //   shoulder, so the lateral arm offset alone holds the diver in the left third and the cave
+    //   ahead fills the right of the frame. It never aims down at the diver's back.
+    // - VoidDread: blends toward a point 4m ahead and 4.9m below the diver so the small suspended
+    //   diver floats in the upper frame while the torch blade plunges into pure black.
+    const lookDownTan = Math.tan(EXPLORE_LOOK_DOWN_DEG * DEG2RAD);
+    this.lookDir.copy(this.aimDir).addScaledVector(this.camUp, -lookDownTan).normalize();
+    this.idealLookAt.copy(this.resolvedPos).addScaledVector(this.lookDir, LOOK_AHEAD);
+    if (this.voidDread > 0) {
+      this.voidLookAt
+        .copy(diverPos)
+        .addScaledVector(this.aimDir, VOID_LOOK_AHEAD)
+        .addScaledVector(this.camRight, VOID_LOOK_RIGHT)
+        .addScaledVector(this.worldUp, VOID_LOOK_DOWN);
+      this.idealLookAt.lerp(this.voidLookAt, this.voidDread);
+    }
 
     // 5. WristZoom camera pose (BVH-guarded so wrist close-up never clips rock)
     this.wristCamPos.copy(wristCamTargetPos);
