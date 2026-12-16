@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <link rel="icon" href="data:," />
+    <title>BELOW THE LINE</title>
+    <style>
+      *,
+      *::before,
+      *::after {
+        box-sizing: border-box;
+        margin: 0;
+        padding: 0;
+      }
+
+      html,
+      body {
+        width: 100%;
+        height: 100%;
+        overflow: hidden;
+        background-color: #000000;
+        color: #d4d8d6;
+        font-family: ui-monospace, 'SFMono-Regular', Menlo, Monaco, Consolas, 'Liberation Mono', monospace;
+        user-select: none;
+        -webkit-user-select: none;
+      }
+
+      #app-canvas {
+        display: block;
+        width: 100vw;
+        height: 100vh;
+        background-color: #000000;
+      }
+
+      #start-overlay {
+        position: fixed;
+        inset: 0;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        gap: 1.25rem;
+        background-color: rgba(0, 0, 0, 0.72);
+        cursor: pointer;
+        z-index: 10;
+        transition: opacity 0.65s ease;
+      }
+
+      #start-overlay.hidden {
+        opacity: 0;
+        pointer-events: none;
+      }
+
+      #start-overlay h1 {
+        font-size: clamp(1.35rem, 3vw, 2.2rem);
+        font-weight: 400;
+        letter-spacing: 0.42em;
+        padding-left: 0.42em;
+        color: #e2e6e4;
+      }
+
+      #start-overlay p {
+        font-size: 0.85rem;
+        letter-spacing: 0.24em;
+        padding-left: 0.24em;
+        text-transform: lowercase;
+        color: #7d8986;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="app-canvas"></canvas>
+    <div id="start-overlay" role="button" tabindex="0" aria-label="Click to dive">
+      <h1>BELOW THE LINE</h1>
+      <p>click to dive</p>
+    </div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
