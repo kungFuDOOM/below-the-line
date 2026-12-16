@@ -7,12 +7,21 @@ const MIN_PITCH = -80 * DEG2RAD;
 const MAX_PITCH = 70 * DEG2RAD;
 const VOID_PITCH_THRESHOLD = -25 * DEG2RAD;
 
-// Exact SPEC offsets for Explore & VoidDread
-const EXPLORE_OFFSET_X = 0.45;
-const EXPLORE_OFFSET_Y = 0.35;
-const EXPLORE_DIST = 2.8;
-const EXPLORE_FOV = 70;
+// Explore framing (readability pass): SPEC baseline was (0.45, 0.35, 2.8) @ 70deg. The diver is
+// ~1.3x larger on screen via a narrower (longer-lens) FOV rather than a much shorter arm: the fins
+// trail ~1.8m behind the diver root, so a short arm puts them almost under the camera and out of
+// frame. A slightly longer arm + tighter FOV compresses depth so the trailing fins stay in shot,
+// and the camera sits higher than SPEC so it looks down onto the backs of the twin tanks.
+const EXPLORE_OFFSET_X = 0.48;
+const EXPLORE_OFFSET_Y = 0.80;
+const EXPLORE_DIST = 3.3;
+const EXPLORE_FOV = 49;
+// Look-ahead target height above the 4m aim point (SPEC 0.68). Lowered so the view tilts down
+// enough to keep the trailing fins inside the bottom edge of the frame.
+const EXPLORE_LOOK_UP = -0.52;
 
+// Abyssal Scale Pull-Back (SPEC values): the arm extends well past Explore and the FOV widens so
+// the diver still shrinks into a fragile silhouette over the void.
 const VOID_OFFSET_Y = 1.1;
 const VOID_DIST = 5.2;
 const VOID_FOV = 78;
@@ -229,7 +238,7 @@ export class ThirdPersonCamera {
     this.camUp.crossVectors(this.camRight, this.aimDir).normalize();
 
     // 3. Target third-person spring-arm dimensions (Explore <-> VoidDread)
-    // Explore: (0.45 right, 0.35 up, 2.8 back); VoidDread: (0.45 right, 1.1 up, 5.2 back)
+    // Explore: (0.48 right, 0.80 up, 3.3 back); VoidDread: (0.48 right, 1.1 up, 5.2 back)
     const desiredDist = THREE.MathUtils.lerp(EXPLORE_DIST, VOID_DIST, this.voidDread);
     const desiredHeight = THREE.MathUtils.lerp(EXPLORE_OFFSET_Y, VOID_OFFSET_Y, this.voidDread);
 
@@ -310,7 +319,7 @@ export class ThirdPersonCamera {
       this.voidDread
     );
     const lookUpShift = THREE.MathUtils.lerp(
-      THREE.MathUtils.lerp(0.68, 0.25, tightRatio),
+      THREE.MathUtils.lerp(EXPLORE_LOOK_UP, 0.25, tightRatio),
       -4.9,
       this.voidDread
     );

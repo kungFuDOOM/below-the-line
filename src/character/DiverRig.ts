@@ -387,84 +387,69 @@ function buildCorrugatedHose(
   return tube;
 }
 
+/** Twin-set cylinder radius (~12cm diameter slim steel cylinder at this rig's body scale). */
+const TANK_R = 0.060;
+/** Lathe-local end of the straight barrel / start of the shallow bottom dome (toward the hips). */
+const TANK_BARREL_END = 0.362;
+/** Height of the shallow bottom dome (low so the end never dominates the chase view). */
+const TANK_DOME_H = 0.030;
+
 /**
- * Builds the matte dark coated steel main barrel & tapered shoulder of a high-pressure scuba
- * cylinder via LatheGeometry (lathe -Y -> head/valve -Z; lathe +Y -> camera-facing rear +Z).
+ * Builds one complete long, slim steel scuba cylinder via LatheGeometry
+ * (lathe -Y -> head/valve -Z at the shoulders; lathe +Y -> bottom toward the hips, +Z):
+ * threaded neck boss -> short tapered shoulder -> long straight barrel -> shallow domed bottom.
+ * ~0.67m long x 0.12m diameter (~5.6:1) so it reads as a long cylinder, not a canister.
  */
-function buildSteelTankBodyLathe(): THREE.BufferGeometry {
-  const R = 0.058;
+function buildSteelTankLathe(): THREE.BufferGeometry {
+  const R = TANK_R;
   const pts: THREE.Vector2[] = [];
 
-  // Narrow threaded valve neck boss (-0.278..-0.242)
+  // Narrow threaded valve neck boss (-0.278..-0.244)
   pts.push(new THREE.Vector2(0.001, -0.278));
-  pts.push(new THREE.Vector2(0.0155, -0.278));
-  pts.push(new THREE.Vector2(0.0165, -0.246));
-  pts.push(new THREE.Vector2(0.0185, -0.240));
+  pts.push(new THREE.Vector2(0.0160, -0.278));
+  pts.push(new THREE.Vector2(0.0170, -0.250));
+  pts.push(new THREE.Vector2(0.0190, -0.244));
 
-  // Tapered steel scuba shoulder (-0.240..-0.165)
-  const shoulderSteps = 8;
-  for (let i = 0; i <= shoulderSteps; i++) {
+  // Short tapered steel scuba shoulder (-0.244..-0.172)
+  const shoulderSteps = 10;
+  for (let i = 1; i <= shoulderSteps; i++) {
     const u = i / shoulderSteps;
     const ang = u * Math.PI * 0.5;
-    const r = 0.0185 + (R - 0.0185) * Math.sin(ang);
-    const y = -0.240 + 0.075 * (1.0 - Math.cos(ang));
+    const r = 0.0190 + (R - 0.0190) * Math.sin(ang);
+    const y = -0.244 + 0.072 * (1.0 - Math.cos(ang));
     pts.push(new THREE.Vector2(r, y));
   }
 
-  // Elongated straight cylindrical barrel (-0.165..+0.174)
-  pts.push(new THREE.Vector2(R, -0.075));
-  pts.push(new THREE.Vector2(R, 0.025));
-  pts.push(new THREE.Vector2(R, 0.115));
-  pts.push(new THREE.Vector2(R, 0.174));
-  pts.push(new THREE.Vector2(R - 0.0025, 0.176));
+  // Long straight cylindrical barrel (-0.172..+0.378): shoulder blades down over the hips
+  pts.push(new THREE.Vector2(R, -0.080));
+  pts.push(new THREE.Vector2(R, 0.020));
+  pts.push(new THREE.Vector2(R, 0.120));
+  pts.push(new THREE.Vector2(R, 0.220));
+  pts.push(new THREE.Vector2(R, 0.310));
+  pts.push(new THREE.Vector2(R, TANK_BARREL_END));
 
-  const lathe = new THREE.LatheGeometry(pts, 24);
+  // Shallow elliptical bottom dome: gives the end a soft top-lit gradient (reads as a rounded
+  // steel end, not a flat black disc) while staying low so it doesn't dominate the silhouette
+  const domeSteps = 7;
+  for (let i = 1; i <= domeSteps; i++) {
+    const ang = (i / domeSteps) * Math.PI * 0.5;
+    const r = i === domeSteps ? 0.001 : R * Math.cos(ang);
+    pts.push(new THREE.Vector2(r, TANK_BARREL_END + TANK_DOME_H * Math.sin(ang)));
+  }
+
+  const lathe = new THREE.LatheGeometry(pts, 32);
   lathe.computeVertexNormals();
   return lathe;
 }
 
 /**
- * Builds a flat-ish, crisply beveled dark matte cylinder end facing the chase camera (+Z).
- * Tight 6mm corner bevel + nearly planar end face avoids bulbous eyeball-dome shading.
- */
-function buildSteelTankBottomLathe(): THREE.BufferGeometry {
-  const R = 0.0582;
-  const pts: THREE.Vector2[] = [];
-
-  // Short matte collar transition from rear barrel edge into flat-ended cylinder base
-  pts.push(new THREE.Vector2(R - 0.003, 0.172));
-  pts.push(new THREE.Vector2(R, 0.174));
-  pts.push(new THREE.Vector2(R, 0.181));
-
-  // Tight machined 6mm corner bevel (+0.181..+0.188)
-  const bevelSteps = 4;
-  const rFlat = R * 0.86;
-  for (let i = 1; i <= bevelSteps; i++) {
-    const u = i / bevelSteps;
-    const ang = u * Math.PI * 0.5;
-    const r = rFlat + (R - rFlat) * Math.cos(ang);
-    const y = 0.181 + 0.007 * Math.sin(ang);
-    pts.push(new THREE.Vector2(r, y));
-  }
-
-  // Flat-ish planar end face (barely 2mm crown across 10cm diameter)
-  pts.push(new THREE.Vector2(rFlat * 0.65, 0.1892));
-  pts.push(new THREE.Vector2(rFlat * 0.30, 0.1898));
-  pts.push(new THREE.Vector2(0.001, 0.1900));
-
-  const lathe = new THREE.LatheGeometry(pts, 24);
-  lathe.computeVertexNormals();
-  return lathe;
-}
-
-/**
- * Builds a flat-profile beveled stainless tank band encircling a cylinder (R = 0.058).
+ * Builds a flat-profile beveled stainless tank band encircling a cylinder (R = TANK_R).
  */
 function buildTankBandLathe(): THREE.BufferGeometry {
-  const rIn = 0.0572;
-  const rOut = 0.0616;
-  const halfW = 0.013;
-  const bev = 0.0022;
+  const rIn = TANK_R - 0.0010;
+  const rOut = TANK_R + 0.0062;
+  const halfW = 0.017;
+  const bev = 0.0028;
   const pts: THREE.Vector2[] = [
     new THREE.Vector2(rIn, -halfW),
     new THREE.Vector2(rOut - bev * 0.7, -halfW),
@@ -473,7 +458,7 @@ function buildTankBandLathe(): THREE.BufferGeometry {
     new THREE.Vector2(rOut - bev * 0.7, halfW),
     new THREE.Vector2(rIn, halfW),
   ];
-  const lathe = new THREE.LatheGeometry(pts, 24);
+  const lathe = new THREE.LatheGeometry(pts, 32);
   lathe.computeVertexNormals();
   return lathe;
 }
@@ -779,6 +764,8 @@ interface SharedDiverLightUniforms {
   uConsoleSpillPos: { value: THREE.Vector3 };
   uConsoleSpillStrength: { value: number };
   uRimLightPos: { value: THREE.Vector3 };
+  /** Virtual source for torch-beam backscatter (lit water/particles ahead of & above the diver) */
+  uBeamScatterPos: { value: THREE.Vector3 };
 }
 
 interface RimShaderOptions {
@@ -790,6 +777,20 @@ interface RimShaderOptions {
   specWeight: number;
   specPower: number;
   torchRimTint: number;
+  /** Soft warm torch-beam backscatter fill on the diver only (scaled by torch-mode spill strength) */
+  bounceWeight?: number;
+  /** 0..1: weight Fresnel rim toward upward-facing silhouettes (suppresses lower arcs) */
+  rimUpBias?: number;
+  /**
+   * Object-space long axis for cylinders (twin tanks). Enables lengthwise anisotropic barrel
+   * highlight streaks and forces the rounded ends rough so they never pick up point glints.
+   */
+  barrelAxis?: THREE.Vector3;
+  streakWeight?: number;
+  streakPower?: number;
+  endRoughness?: number;
+  /** Soft mid-tone fill on the cylinder ends so they shade like the barrel, not black discs */
+  endFill?: number;
   hasRimBoost?: boolean;
   finFlexUniforms?: {
     uFinBend: { value: number };
@@ -810,11 +811,22 @@ function applyDiverRimShader(
   const rimColor = new THREE.Color(opts.rimHex);
   const hasFlex = Boolean(opts.finFlexUniforms);
   const hasBoost = Boolean(opts.hasRimBoost);
+  const hasAxis = Boolean(opts.barrelAxis);
   const matTag = mat instanceof THREE.MeshPhysicalMaterial ? 'phys' : 'std';
   mat.customProgramCacheKey = () =>
-    `btl-diver-rim-v5-${matTag}-${hasFlex ? 'flex' : 'rigid'}${hasBoost ? '-boost' : ''}`;
+    `btl-diver-rim-v6-${matTag}-${hasFlex ? 'flex' : 'rigid'}${hasBoost ? '-boost' : ''}${hasAxis ? '-axis' : ''}`;
 
   mat.onBeforeCompile = (shader) => {
+    shader.uniforms.uBounceWeight = { value: opts.bounceWeight ?? 0 };
+    shader.uniforms.uRimUpBias = { value: opts.rimUpBias ?? 0 };
+    shader.uniforms.uBeamScatterPos = shared.uBeamScatterPos;
+    if (opts.barrelAxis) {
+      shader.uniforms.uBtlAxisObj = { value: opts.barrelAxis.clone().normalize() };
+      shader.uniforms.uStreakWeight = { value: opts.streakWeight ?? 0.2 };
+      shader.uniforms.uStreakPower = { value: opts.streakPower ?? 28.0 };
+      shader.uniforms.uEndRoughness = { value: opts.endRoughness ?? 0.95 };
+      shader.uniforms.uEndFill = { value: opts.endFill ?? 0 };
+    }
     shader.uniforms.uRimColor = { value: rimColor };
     shader.uniforms.uRimStrength = { value: opts.rimStrength };
     shader.uniforms.uRimPower = { value: opts.rimPower };
@@ -842,6 +854,7 @@ function applyDiverRimShader(
 varying vec3 vBtlWorldPos;
 varying vec3 vBtlWorldNormal;
 ${hasBoost ? 'attribute float aRimBoost;\nvarying float vBtlRimBoost;' : ''}
+${hasAxis ? 'uniform vec3 uBtlAxisObj;\nvarying vec3 vBtlAxis;' : ''}
 ${hasFlex ? 'uniform float uFinBend;\nuniform float uFinTwist;' : ''}`
     );
 
@@ -879,7 +892,8 @@ transformed.z -= abs( uFinBend ) * 0.052 * btlFlexT2;`
         '#include <defaultnormal_vertex>',
         `#include <defaultnormal_vertex>
 vBtlWorldNormal = normalize( mat3( modelMatrix ) * objectNormal );
-${hasBoost ? 'vBtlRimBoost = aRimBoost;' : ''}`
+${hasBoost ? 'vBtlRimBoost = aRimBoost;' : ''}
+${hasAxis ? 'vBtlAxis = normalize( mat3( modelMatrix ) * uBtlAxisObj );' : ''}`
       )
       .replace(
         '#include <project_vertex>',
@@ -909,7 +923,30 @@ uniform vec3 uTorchSpillColor;
 uniform float uTorchSpillStrength;
 uniform vec3 uConsoleSpillPos;
 uniform float uConsoleSpillStrength;
-uniform vec3 uRimLightPos;`
+uniform vec3 uRimLightPos;
+uniform float uBounceWeight;
+uniform float uRimUpBias;
+uniform vec3 uBeamScatterPos;
+${
+  hasAxis
+    ? `varying vec3 vBtlAxis;
+uniform float uStreakWeight;
+uniform float uStreakPower;
+uniform float uEndRoughness;
+uniform float uEndFill;`
+    : ''
+}`
+      )
+      .replace(
+        '#include <roughnessmap_fragment>',
+        `#include <roughnessmap_fragment>
+${
+  hasAxis
+    ? `// Rounded cylinder ends/shoulders stay rough so the physical rim light never paints glints on them
+roughnessFactor = mix( roughnessFactor, uEndRoughness,
+  smoothstep( 0.35, 0.80, abs( dot( normalize( vBtlWorldNormal ), normalize( vBtlAxis ) ) ) ) );`
+    : ''
+}`
       )
       .replace(
         '#include <emissivemap_fragment>',
@@ -949,8 +986,47 @@ if ( uBodyFill > 0.001 ) {
   totalEmissiveRadiance += diffuseColor.rgb * btlBodyTint * ( btlWrapRim * btlTopBias * btlRimFillAtten * btlVolumeCurve * uBodyFill * btlFillBoost );
 }
 
-// Soft underwater grazing Fresnel rim outlining silhouette crisply against abyssal black
-totalEmissiveRadiance += btlRimTint * ( btlFresnel * uRimStrength * btlTopBias * btlRoughMod );
+// Soft underwater grazing Fresnel rim separating the silhouette from abyssal black
+// (optionally weighted toward upward-facing edges so cylinder ends don't get bright lower arcs)
+float btlRimUp = mix( 1.0, smoothstep( -0.35, 0.45, btlWN.y ), uRimUpBias );
+totalEmissiveRadiance += btlRimTint * ( btlFresnel * uRimStrength * btlTopBias * btlRoughMod * btlRimUp );
+
+// Torch-beam backscatter: the lit water column & marine snow ahead of the diver act as a broad,
+// faint warm fill on the diver only (emissive term, no scene light; scales with torch mode)
+if ( uBounceWeight > 0.001 && uTorchSpillStrength > 0.001 ) {
+  vec3 btlScVec = uBeamScatterPos - vBtlWorldPos;
+  float btlScDist = length( btlScVec );
+  vec3 btlScL = btlScVec / max( btlScDist, 0.001 );
+  float btlScWrap = clamp( dot( btlWN, btlScL ) * 0.5 + 0.5, 0.0, 1.0 );
+  float btlScAtten = 1.0 / ( 1.0 + 0.10 * btlScDist * btlScDist );
+  totalEmissiveRadiance += ( diffuseColor.rgb * 1.6 + vec3( 0.006 ) ) * uTorchSpillColor
+    * ( btlScWrap * btlScWrap * btlScAtten * uBounceWeight * uTorchSpillStrength * 1.4 );
+}
+${
+  hasAxis
+    ? `// Lengthwise barrel highlights: half-vectors projected perpendicular to the cylinder axis give a
+// continuous specular streak running down each tank (reads as a long curved steel barrel), masked
+// off the domed ends & shoulders so the cylinder ends never get point glints.
+{
+  vec3 btlAx = normalize( vBtlAxis );
+  float btlBarrelMask = 1.0 - smoothstep( 0.25, 0.70, abs( dot( btlWN, btlAx ) ) );
+  vec3 btlHr = btlRimL + btlWorldView;
+  btlHr -= btlAx * dot( btlHr, btlAx );
+  float btlStreakR = pow( max( dot( btlWN, normalize( btlHr + vec3( 0.0, 1e-4, 0.0 ) ) ), 0.0 ), uStreakPower );
+  vec3 btlHb = normalize( uBeamScatterPos - vBtlWorldPos ) + btlWorldView;
+  btlHb -= btlAx * dot( btlHb, btlAx );
+  float btlStreakB = pow( max( dot( btlWN, normalize( btlHb + vec3( 0.0, 1e-4, 0.0 ) ) ), 0.0 ), uStreakPower * 0.7 );
+  totalEmissiveRadiance += ( vec3( 0.30, 0.36, 0.40 ) * btlStreakR
+    + uTorchSpillColor * ( 0.22 * btlStreakB * uTorchSpillStrength ) )
+    * ( uStreakWeight * btlBarrelMask * btlRoughMod );
+  // Cylinder ends: soft top-weighted mid-tone fill (no ring, no glint) so each end blends into
+  // its barrel as a rounded steel end instead of a dark disc
+  float btlEndMask = smoothstep( 0.45, 0.85, abs( dot( btlWN, btlAx ) ) );
+  float btlEndGrad = 0.55 + 0.45 * clamp( btlWN.y * 2.2 + 0.55, 0.0, 1.0 );
+  totalEmissiveRadiance += diffuseColor.rgb * ( uEndFill * btlEndMask * btlEndGrad );
+}`
+    : ''
+}
 ${
   hasBoost
     ? `// Subtle hood & neck silhouette separation against #000000 void (keeps dark neoprene value)
@@ -1043,6 +1119,7 @@ export class DiverRig {
     uConsoleSpillPos: { value: new THREE.Vector3() },
     uConsoleSpillStrength: { value: 0.35 },
     uRimLightPos: { value: new THREE.Vector3() },
+    uBeamScatterPos: { value: new THREE.Vector3() },
   };
 
   // Independent per-fin vertex-shader flex uniforms driven by DiverAnimator kick phases
@@ -1072,10 +1149,10 @@ export class DiverRig {
     // Shared procedural PBR textures (256x256, generated once at load)
     const tex = getSharedDiverTextures();
 
-    // 1. Opaque dark charcoal wet neoprene (low-sheen matte wetsuit + solid body fill + soft rim)
+    // 1. Opaque dark charcoal wet neoprene (slight wet sheen + solid body fill + soft rim + beam backscatter)
     const neopreneMat = new THREE.MeshStandardMaterial({
-      color: 0x1c2228,
-      roughness: 1.0,
+      color: 0x29323a,
+      roughness: 0.70,
       roughnessMap: tex.neopreneRoughness,
       normalMap: tex.neopreneNormal,
       normalScale: new THREE.Vector2(0.24, 0.24),
@@ -1088,19 +1165,21 @@ export class DiverRig {
     });
     applyDiverRimShader(neopreneMat, this.sharedLightUniforms, {
       rimHex: 0x456a7a,
-      rimStrength: 0.25,
-      rimPower: 2.30,
+      rimStrength: 0.32,
+      rimPower: 2.50,
       bodyFill: 1.05,
       spillWeight: 0.92,
-      specWeight: 0.10,
-      specPower: 16.0,
+      specWeight: 0.18,
+      specPower: 18.0,
       torchRimTint: 0.45,
+      bounceWeight: 0.55,
+      rimUpBias: 0.30,
       hasRimBoost: true,
     });
 
     // 2. Heavy woven nylon BCD harness & wing
     const webbingMat = new THREE.MeshStandardMaterial({
-      color: 0x222930,
+      color: 0x2a3239,
       roughness: 1.0,
       roughnessMap: tex.webbingRoughness,
       normalMap: tex.webbingNormal,
@@ -1114,18 +1193,20 @@ export class DiverRig {
     });
     applyDiverRimShader(webbingMat, this.sharedLightUniforms, {
       rimHex: 0x4d7382,
-      rimStrength: 0.26,
-      rimPower: 2.30,
+      rimStrength: 0.28,
+      rimPower: 2.40,
       bodyFill: 1.05,
       spillWeight: 0.92,
       specWeight: 0.09,
       specPower: 18.0,
       torchRimTint: 0.45,
+      bounceWeight: 0.50,
+      rimUpBias: 0.30,
     });
 
     // 3. Opaque matte black vulcanized rubber (hoses, mask skirt, valve knobs, backplate, console boot)
     const rubberMat = new THREE.MeshStandardMaterial({
-      color: 0x181d22,
+      color: 0x1f262c,
       roughness: 0.74,
       roughnessMap: tex.neopreneRoughness,
       normalMap: tex.neopreneNormal,
@@ -1139,13 +1220,15 @@ export class DiverRig {
     });
     applyDiverRimShader(rubberMat, this.sharedLightUniforms, {
       rimHex: 0x476b7a,
-      rimStrength: 0.24,
-      rimPower: 2.30,
+      rimStrength: 0.26,
+      rimPower: 2.40,
       bodyFill: 1.02,
       spillWeight: 0.88,
-      specWeight: 0.15,
+      specWeight: 0.18,
       specPower: 22.0,
       torchRimTint: 0.48,
+      bounceWeight: 0.45,
+      rimUpBias: 0.30,
     });
 
     // 4. Brushed steel PBR (wrist buckles, harness D-rings)
@@ -1176,8 +1259,8 @@ export class DiverRig {
     // 4a. Subdued brushed gunmetal/stainless hardware (tank bands, backplate edge trim, manifold,
     //     valve pillars, mask rim/buckles, harness triglides) — readable metal without glare
     const tankHardwareMat = new THREE.MeshStandardMaterial({
-      color: 0x5c6b77,
-      roughness: 0.72,
+      color: 0x6a7884,
+      roughness: 0.60,
       roughnessMap: tex.neopreneRoughness,
       normalMap: tex.steelNormal,
       normalScale: new THREE.Vector2(0.36, 0.36),
@@ -1190,45 +1273,88 @@ export class DiverRig {
     });
     applyDiverRimShader(tankHardwareMat, this.sharedLightUniforms, {
       rimHex: 0x58798a,
-      rimStrength: 0.14,
+      rimStrength: 0.16,
       rimPower: 2.80,
-      bodyFill: 0.50,
+      bodyFill: 0.55,
       spillWeight: 0.65,
-      specWeight: 0.22,
+      specWeight: 0.26,
       specPower: 26.0,
       torchRimTint: 0.48,
+      bounceWeight: 0.40,
+      rimUpBias: 0.50,
     });
 
-    // 4b. Matte dark charcoal coated steel (twin scuba cylinder barrels, shoulders, necks, first stages)
-    //     Low Fresnel rim & low spec eliminate pale upper-edge arcs and center-gap glints while
-    //     bodyFill cleanly shades the curved cylindrical barrel length from the overhead rim light.
+    // 4b. Wet galvanized/painted steel twin cylinders (barrels, shoulders, domed ends, first stages).
+    //     Lighter steel albedo than the neoprene so the tanks separate from the suit and the void;
+    //     lengthwise shader streaks + top-biased rim trace each long barrel, while the domed ends
+    //     stay rough & streak-free (no pale rings or point glints -> they never read as eyes).
     const tankBarrelMat = new THREE.MeshStandardMaterial({
-      color: 0x313c46,
-      roughness: 0.92,
+      color: 0x48545f,
+      roughness: 0.55,
       roughnessMap: tex.neopreneRoughness,
       normalMap: tex.steelNormal,
-      normalScale: new THREE.Vector2(0.28, 0.28),
-      metalness: 0.26,
+      normalScale: new THREE.Vector2(0.22, 0.22),
+      metalness: 0.30,
       transparent: false,
       opacity: 1.0,
       depthWrite: true,
       depthTest: true,
       side: THREE.FrontSide,
     });
+
+    // Tank long axis in torso space (lathe +Y after the tank's X rotation); see tankRotX below
+    // Modest nose-up pitch: bottoms drop toward the hips so the chase camera (behind & above)
+    // sees down the barrel tops instead of looking straight into the cylinder ends.
+    const tankPitch = 0.19;
+    const tankAxisObj = new THREE.Vector3(0, -Math.sin(tankPitch), Math.cos(tankPitch));
     applyDiverRimShader(tankBarrelMat, this.sharedLightUniforms, {
-      rimHex: 0x425b68,
-      rimStrength: 0.045,
-      rimPower: 3.60,
+      rimHex: 0x52707f,
+      rimStrength: 0.20,
+      rimPower: 2.60,
       bodyFill: 0.80,
-      spillWeight: 0.36,
-      specWeight: 0.04,
+      spillWeight: 0.40,
+      specWeight: 0.06,
       specPower: 18.0,
       torchRimTint: 0.30,
+      bounceWeight: 0.50,
+      rimUpBias: 1.0,
+      barrelAxis: tankAxisObj,
+      streakWeight: 0.42,
+      streakPower: 16.0,
+      endRoughness: 0.95,
+      endFill: 0.55,
     });
 
-    // 4c. Ultra-matte shadowed dark steel (flat-ish camera-facing cylinder ends, recessed center
-    //     spine bridge, PSI bar housing) — near-zero rim/spec kills pale rim arcs & vertical glints
-    //     while balanced bodyFill keeps cylinder ends dark matte charcoal rather than pitch-black holes
+    // 4b'. Stainless tank bands: lighter brushed steel with a top-biased edge rim so the two bands
+    //      per cylinder pop as bright rings that mark out the barrel length.
+    const tankBandMat = new THREE.MeshStandardMaterial({
+      color: 0x8494a0,
+      roughness: 0.50,
+      roughnessMap: tex.neopreneRoughness,
+      normalMap: tex.steelNormal,
+      normalScale: new THREE.Vector2(0.30, 0.30),
+      metalness: 0.45,
+      transparent: false,
+      opacity: 1.0,
+      depthWrite: true,
+      depthTest: true,
+      side: THREE.FrontSide,
+    });
+    applyDiverRimShader(tankBandMat, this.sharedLightUniforms, {
+      rimHex: 0x7ea4b6,
+      rimStrength: 0.34,
+      rimPower: 2.20,
+      bodyFill: 0.95,
+      spillWeight: 0.60,
+      specWeight: 0.40,
+      specPower: 14.0,
+      torchRimTint: 0.40,
+      bounceWeight: 0.45,
+      rimUpBias: 0.70,
+    });
+
+    // 4c. Ultra-matte shadowed dark steel (recessed center twinset spine bridge, PSI bar housing)
+    //     — near-zero rim/spec keeps the valley between the twin barrels dark so they read separately
     const tankBottomMat = new THREE.MeshStandardMaterial({
       color: 0x36414b,
       roughness: 0.98,
@@ -1276,13 +1402,14 @@ export class DiverRig {
       specWeight: 0.22,
       specPower: 26.0,
       torchRimTint: 0.45,
+      bounceWeight: 0.40,
     });
 
     // 5. Opaque heavy vulcanized split jet-fin rubber (independent vertex-shader bend uniforms)
     const makeFinMaterial = (flexUniforms: { uFinBend: { value: number }; uFinTwist: { value: number } }) => {
       const m = new THREE.MeshStandardMaterial({
-        color: 0x1c2228,
-        roughness: 0.72,
+        color: 0x232b32,
+        roughness: 0.62,
         roughnessMap: tex.neopreneRoughness,
         normalMap: tex.neopreneNormal,
         normalScale: new THREE.Vector2(0.16, 0.16),
@@ -1302,6 +1429,8 @@ export class DiverRig {
         specWeight: 0.16,
         specPower: 20.0,
         torchRimTint: 0.42,
+        bounceWeight: 0.40,
+        rimUpBias: 0.30,
         finFlexUniforms: flexUniforms,
       });
       return m;
@@ -1884,12 +2013,15 @@ export class DiverRig {
     bcdMesh.receiveShadow = true;
     this.bcdSwellGroup.add(bcdMesh);
 
-    // Twin sleek matte dark-steel scuba cylinders following upper-back spine gently (+0.055 rad)
-    // so barrel length, twin stainless tank bands, manifold & shoulder hoses read clearly from behind.
-    const tankX = 0.071;
-    const tankY = 0.156;
+    // Twin long steel scuba cylinders seated on the backplate, running from the shoulder valves
+    // (z ~ -0.29) down past the waist onto the hips (z ~ +0.40), with a clear ~2.8cm gap between the
+    // barrels so they read as two separate cylinders rather than one backpack block.
+    // (tankPitch is declared with the tank material above so the shader axis matches the geometry.)
+    // tankY is the axis height at z = 0; with the 0.19 rad pitch the bottoms (z ~ +0.39) settle onto
+    // the glutes while the valve end rises ~4cm vs before (hood still clears above the manifold).
+    const tankX = 0.074;
+    const tankY = 0.180;
     const tankZ = 0.000;
-    const tankPitch = 0.055;
     const cosP = Math.cos(tankPitch);
     const sinP = Math.sin(tankPitch);
     const tankPt = (x: number, dy: number, dz: number): [number, number, number] => [
@@ -1900,18 +2032,19 @@ export class DiverRig {
     const tankRotX = Math.PI / 2 + tankPitch;
     const valveDz = -0.292;
 
-    // 2a. Matte dark coated steel cylinder barrels, tapered shoulders & DIN first stages
-    const tankBodyLathe = buildSteelTankBodyLathe();
+    // 2a. Wet steel cylinders (neck, shoulder, long barrel, domed bottom in one lathe each)
+    //     + DIN first stages
+    const tankLathe = buildSteelTankLathe();
     const tankBarrelParts: THREE.BufferGeometry[] = [
-      bakeGeo(tankBodyLathe.clone(), [-tankX, tankY, tankZ], [tankRotX, 0, 0], undefined, [1.2, 1.5]),
-      bakeGeo(tankBodyLathe, [tankX, tankY, tankZ], [tankRotX, 0, 0], undefined, [1.2, 1.5]),
+      bakeGeo(tankLathe.clone(), [-tankX, tankY, tankZ], [tankRotX, 0, 0], undefined, [1.2, 2.0]),
+      bakeGeo(tankLathe, [tankX, tankY, tankZ], [tankRotX, 0, 0], undefined, [1.2, 2.0]),
       // Left & right DIN/yoke first-stage regulator turrets & hose port swivels
-      bakeGeo(new THREE.CylinderGeometry(0.0135, 0.0135, 0.026, 10), tankPt(-0.066, 0.003, -0.308), [tankRotX, 0, 0]),
-      bakeGeo(new THREE.CylinderGeometry(0.0135, 0.0135, 0.026, 10), tankPt(0.066, 0.003, -0.308), [tankRotX, 0, 0]),
-      bakeGeo(new THREE.CylinderGeometry(0.0185, 0.0195, 0.054, 12), tankPt(0.062, 0.007, -0.324), [tankRotX, 0, -0.24]),
-      bakeGeo(new THREE.CylinderGeometry(0.0185, 0.0195, 0.054, 12), tankPt(-0.062, 0.007, -0.324), [tankRotX, 0, 0.24]),
-      bakeGeo(new THREE.CylinderGeometry(0.0085, 0.0085, 0.024, 8), tankPt(0.076, 0.009, -0.328), [0, 0, Math.PI / 2]),
-      bakeGeo(new THREE.CylinderGeometry(0.0085, 0.0085, 0.024, 8), tankPt(-0.076, 0.009, -0.328), [0, 0, Math.PI / 2]),
+      bakeGeo(new THREE.CylinderGeometry(0.0135, 0.0135, 0.026, 10), tankPt(-(tankX - 0.005), 0.003, -0.308), [tankRotX, 0, 0]),
+      bakeGeo(new THREE.CylinderGeometry(0.0135, 0.0135, 0.026, 10), tankPt(tankX - 0.005, 0.003, -0.308), [tankRotX, 0, 0]),
+      bakeGeo(new THREE.CylinderGeometry(0.0185, 0.0195, 0.054, 12), tankPt(tankX - 0.009, 0.007, -0.324), [tankRotX, 0, -0.24]),
+      bakeGeo(new THREE.CylinderGeometry(0.0185, 0.0195, 0.054, 12), tankPt(-(tankX - 0.009), 0.007, -0.324), [tankRotX, 0, 0.24]),
+      bakeGeo(new THREE.CylinderGeometry(0.0085, 0.0085, 0.024, 8), tankPt(tankX + 0.005, 0.009, -0.328), [0, 0, Math.PI / 2]),
+      bakeGeo(new THREE.CylinderGeometry(0.0085, 0.0085, 0.024, 8), tankPt(-(tankX + 0.005), 0.009, -0.328), [0, 0, Math.PI / 2]),
     ];
 
     const tankBarrelsMesh = new THREE.Mesh(mergeParts(tankBarrelParts), tankBarrelMat);
@@ -1919,17 +2052,11 @@ export class DiverRig {
     tankBarrelsMesh.receiveShadow = true;
     this.torsoPivot.add(tankBarrelsMesh);
 
-    // 2b. Ultra-matte flat-ish camera-facing cylinder ends + matte center twinset spine bridge
-    //     + dead-matte PSI bar housing (eliminates pale rim arcs and any vertical glint between tanks)
-    const tankBottomLathe = buildSteelTankBottomLathe();
+    // 2b. Dead-matte twinset center spine bridge + PSI bar housing sunk into the valley between
+    //     the barrels (barrel crowns stay ~2cm proud of it so the two cylinders read separately)
     const tankBottomParts: THREE.BufferGeometry[] = [
-      bakeGeo(tankBottomLathe.clone(), [-tankX, tankY, tankZ], [tankRotX, 0, 0], undefined, [1.0, 1.0]),
-      bakeGeo(tankBottomLathe, [tankX, tankY, tankZ], [tankRotX, 0, 0], undefined, [1.0, 1.0]),
-      // Solid dead-matte twinset center spine & band clamp bridge spanning the valley between
-      // cylinders beneath the PSI bar so zero pale vertical glint can peek between tank bottoms
-      bakeGeo(buildBeveledBlock(0.030, 0.076, 0.285, 0.004, 0.002), tankPt(0, -0.004, 0.036), [tankPitch, 0, 0]),
-      // Rugged dead-matte waterproof PSI LED bar housing nestled cleanly between the twin barrels
-      bakeGeo(buildBeveledBlock(0.056, 0.020, 0.318, 0.006, 0.003), tankPt(0, 0.044, 0.012), [tankPitch + 0.05, 0, 0]),
+      bakeGeo(buildBeveledBlock(0.022, 0.070, 0.300, 0.004, 0.002), tankPt(0, -0.012, 0.030), [tankPitch, 0, 0]),
+      bakeGeo(buildBeveledBlock(0.050, 0.018, 0.330, 0.006, 0.003), tankPt(0, 0.032, 0.020), [tankPitch, 0, 0]),
     ];
 
     const tankBottomsMesh = new THREE.Mesh(mergeParts(tankBottomParts), tankBottomMat);
@@ -1940,16 +2067,23 @@ export class DiverRig {
     // 2c. Subdued brushed gunmetal/stainless scuba hardware:
     //     wide flat twin tank bands, beveled backplate side/rear edge frame, manifold crossbar,
     //     valve pillars, shoulder strap triglides, harness buckles & D-rings
+    // Two stainless bands per cylinder at ~1/4 and ~2/3 of the barrel (own lighter material), kept
+    // well clear of the bottom end so they never frame the end like an eyepiece ring
     const tankBandLathe = buildTankBandLathe();
-    const hardwareParts: THREE.BufferGeometry[] = [];
-    for (const bandDz of [-0.095, 0.068]) {
-      hardwareParts.push(
+    const bandParts: THREE.BufferGeometry[] = [];
+    for (const bandDz of [-0.075, 0.165]) {
+      bandParts.push(
         bakeGeo(tankBandLathe.clone(), tankPt(-tankX, 0, bandDz), [tankRotX, 0, 0], undefined, [1.0, 0.6]),
         bakeGeo(tankBandLathe.clone(), tankPt(tankX, 0, bandDz), [tankRotX, 0, 0], undefined, [1.0, 0.6])
       );
     }
     tankBandLathe.dispose();
+    const tankBandsMesh = new THREE.Mesh(mergeParts(bandParts), tankBandMat);
+    tankBandsMesh.castShadow = true;
+    tankBandsMesh.receiveShadow = true;
+    this.torsoPivot.add(tankBandsMesh);
 
+    const hardwareParts: THREE.BufferGeometry[] = [];
     hardwareParts.push(
       // Contoured stainless backplate beveled edge plate (protrudes cleanly past outer & rear tank edges)
       bakeGeo(buildBeveledBlock(0.286, 0.015, 0.420, 0.022, 0.005), [0, 0.092, 0.015], [0.035, 0, 0]),
@@ -1957,8 +2091,8 @@ export class DiverRig {
       bakeGeo(buildBeveledBlock(0.066, 0.013, 0.070, 0.010, 0.004), [-0.108, 0.100, -0.195], [0.05, 0, 0]),
       bakeGeo(buildBeveledBlock(0.066, 0.013, 0.070, 0.010, 0.004), [0.108, 0.100, -0.195], [0.05, 0, 0]),
       // Twin DIN/yoke neck hex nuts, valve pillars & manifold crossbar
-      bakeGeo(new THREE.CylinderGeometry(0.0175, 0.0175, 0.014, 6), tankPt(-tankX, 0, -0.252), [tankRotX, 0, 0]),
-      bakeGeo(new THREE.CylinderGeometry(0.0175, 0.0175, 0.014, 6), tankPt(tankX, 0, -0.252), [tankRotX, 0, 0]),
+      bakeGeo(new THREE.CylinderGeometry(0.0225, 0.0225, 0.014, 6), tankPt(-tankX, 0, -0.252), [tankRotX, 0, 0]),
+      bakeGeo(new THREE.CylinderGeometry(0.0225, 0.0225, 0.014, 6), tankPt(tankX, 0, -0.252), [tankRotX, 0, 0]),
       bakeGeo(new THREE.CylinderGeometry(0.0135, 0.016, 0.044, 12), tankPt(-tankX, 0, -0.274), [tankRotX, 0, 0]),
       bakeGeo(new THREE.CylinderGeometry(0.0135, 0.016, 0.044, 12), tankPt(tankX, 0, -0.274), [tankRotX, 0, 0]),
       bakeGeo(new THREE.CylinderGeometry(0.0145, 0.0145, 0.034, 12), tankPt(-tankX, 0, valveDz), [0, 0, Math.PI / 2]),
@@ -1988,8 +2122,8 @@ export class DiverRig {
     this.torsoPivot.add(twinTankHardwareMesh);
 
     // 2d. Torso vulcanized rubber hardware: knurled valve handwheel knobs, backplate pad, hoses
-    const rFirstPos = tankPt(0.076, 0.009, -0.328);
-    const lFirstPos = tankPt(-0.076, 0.009, -0.328);
+    const rFirstPos = tankPt(tankX + 0.005, 0.009, -0.328);
+    const lFirstPos = tankPt(-(tankX + 0.005), 0.009, -0.328);
     const torsoRubberParts: THREE.BufferGeometry[] = [
       // Recessed matte rubber spine pad inside backplate
       bakeGeo(buildBeveledBlock(0.220, 0.016, 0.360, 0.020, 0.004), [0, 0.094, 0.010], [0.03, 0, 0]),
@@ -2036,8 +2170,8 @@ export class DiverRig {
       bakeGeo(
         buildCorrugatedHose(
           [
-            new THREE.Vector3(-0.132, 0.126, -0.180),
-            new THREE.Vector3(-0.176, 0.144, -0.292),
+            new THREE.Vector3(-0.158, 0.112, -0.180),
+            new THREE.Vector3(-0.184, 0.144, -0.292),
             new THREE.Vector3(-0.186, 0.066, -0.368),
             new THREE.Vector3(-0.154, -0.092, -0.302),
             new THREE.Vector3(-0.138, -0.126, -0.205),
@@ -2089,9 +2223,9 @@ export class DiverRig {
     this.torsoPivot.add(torsoRubberMesh);
 
     // Back-tank PSI LED bar mount nestled cleanly in the valley between the twin cylinders
-    const psiPos = tankPt(0, 0.056, 0.014);
+    const psiPos = tankPt(0, 0.048, 0.020);
     this.psiStripMount.position.set(psiPos[0], psiPos[1], psiPos[2]);
-    this.psiStripMount.rotation.x = tankPitch + 0.05;
+    this.psiStripMount.rotation.x = tankPitch;
     this.torsoPivot.add(this.psiStripMount);
 
     // Personal rim light mount preserved cleanly above back/shoulders
@@ -2360,6 +2494,11 @@ export class DiverRig {
     this.rimLightMount.getWorldPosition(this.sharedLightUniforms.uRimLightPos.value);
     this.torchMount.getWorldQuaternion(this.scratchQuat);
     this.sharedLightUniforms.uTorchDir.value.set(0, 0, -1).applyQuaternion(this.scratchQuat).normalize();
+    // Beam backscatter source: lit water column ~1.4m down the beam, lifted slightly above it
+    this.sharedLightUniforms.uBeamScatterPos.value
+      .copy(this.sharedLightUniforms.uTorchSpillPos.value)
+      .addScaledVector(this.sharedLightUniforms.uTorchDir.value, 1.4);
+    this.sharedLightUniforms.uBeamScatterPos.value.y += 0.45;
   }
 
   public setLocalSpillStrengths(torchSpill: number, consoleSpill: number): void {
