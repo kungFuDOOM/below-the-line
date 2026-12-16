@@ -383,5 +383,37 @@ export class DiverAnimator {
       nF * frogAnkleY,
       0
     );
+
+    // --- Hydrodynamic Split-Fin Blade Flex (vertex shader bend + subtle twist driven by kick phase) ---
+    const hoverFinBend = Math.sin(this.elapsed * 0.7 - 0.6) * 0.12;
+
+    let frogFinBend = 0;
+    let frogFinTwist = 0;
+    if (frogCycle < 0.34) {
+      const u = frogCycle / 0.34;
+      frogFinBend = -Math.sin(u * Math.PI) * 0.22;
+      frogFinTwist = -Math.sin(u * Math.PI) * 0.16;
+    } else if (frogCycle < 0.58) {
+      // Strong hydrodynamic flex during frog power stroke sweep
+      const u = (frogCycle - 0.34) / 0.24;
+      const stroke = Math.sin(u * Math.PI);
+      frogFinBend = stroke * 0.68;
+      frogFinTwist = stroke * 0.40;
+    } else {
+      const u = (frogCycle - 0.58) / 0.42;
+      frogFinBend = Math.sin((1 - u) * Math.PI * 0.5) * 0.08;
+    }
+
+    // Panic flutter-kick: fast out-of-phase whipping flex opposing each leg's kick velocity
+    const panicFinBendL = -Math.cos(this.panicPhase) * 0.86;
+    const panicFinBendR = Math.cos(this.panicPhase) * 0.86;
+    const panicFinTwistL = Math.sin(this.panicPhase) * 0.20;
+    const panicFinTwistR = -Math.sin(this.panicPhase) * 0.20;
+
+    const leftBend = nH * hoverFinBend + nF * frogFinBend + nP * panicFinBendL;
+    const rightBend = nH * hoverFinBend + nF * frogFinBend + nP * panicFinBendR;
+    const leftTwist = -(nF * frogFinTwist + nP * panicFinTwistL);
+    const rightTwist = nF * frogFinTwist + nP * panicFinTwistR;
+    this.rig.setFinFlex(leftBend, rightBend, leftTwist, rightTwist);
   }
 }

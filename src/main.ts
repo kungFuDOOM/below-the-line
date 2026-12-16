@@ -293,7 +293,8 @@ function bootstrap(): void {
       tpCamera.yaw,
       controller.physiology.panic,
       controller.breath,
-      controller.isPanicKicking
+      controller.isPanicKicking,
+      camera
     );
 
     // 6. Update abyss lighting, volumetric beam cone & torch-lit marine snow

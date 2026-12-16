@@ -3,8 +3,182 @@ import type { DiverRig } from './DiverRig';
 import type { BreathState } from '../core/DiveController';
 
 const LED_SEGMENTS = 10;
-const BUBBLE_COUNT = 420;
+const BUBBLE_COUNT = 256;
 const WRIST_REDRAW_INTERVAL = 0.1; // ~10 Hz (never redraw every frame)
+const METERS_TO_FEET = 3.28084;
+const FOG_DENSITY = 0.042;
+
+const BUBBLE_VERT = /* glsl */ `
+  attribute float aBubblePhase;
+  attribute float aBubbleSize;
+  attribute float aBubbleLife;
+
+  uniform float uTime;
+
+  varying vec3 vWorldPos;
+  varying vec3 vWorldNormal;
+  varying float vLife;
+  varying float vSize;
+
+  void main() {
+    vLife = aBubbleLife;
+    vSize = aBubbleSize;
+
+    // Subtle realistic oblate spheroid deformation: small bubbles stay nearly spherical,
+    // larger bubbles show gentle oblate wobble (never flat pancakes/donuts).
+    float sizeNorm = clamp((aBubbleSize - 0.016) / 0.046, 0.0, 1.0);
+    float oblate = mix(0.05, 0.22, sizeNorm);
+
+    // Gentle organic squash/stretch & liquid-surface shimmer
+    float wSquash = sin(uTime * 5.6 + aBubblePhase);
+    float wSideX = cos(uTime * 4.4 + aBubblePhase * 1.63);
+    float wSideZ = sin(uTime * 4.1 + aBubblePhase * 2.17);
+    float wRipple = sin(uTime * 8.2 + aBubblePhase * 2.71 + position.x * 2.8 - position.z * 2.5);
+
+    float scaleY = (1.0 - oblate * 0.34) * (1.0 + wSquash * (0.035 + oblate * 0.09));
+    float scaleXZ = (1.0 + oblate * 0.22) * (1.0 - wSquash * (0.02 + oblate * 0.05));
+
+    vec3 p = position;
+    p.y *= scaleY;
+    p.x *= scaleXZ;
+    p.z *= scaleXZ;
+
+    // Gentle hydro-pressure underside rounding on larger rising bubbles
+    float under = clamp(-position.y, 0.0, 1.0);
+    p.y += under * under * oblate * 0.14;
+
+    float wobbleAmp = 0.02 + oblate * 0.06;
+    p.x += wSideX * wobbleAmp * (0.4 + 0.6 * position.y) + wRipple * 0.018 * oblate;
+    p.z += wSideZ * wobbleAmp * (0.4 + 0.6 * position.y) - wRipple * 0.018 * oblate;
+
+    // Analytical deformed normal for clean spherical specular & fresnel response
+    vec3 n = vec3(normal.x / scaleXZ, normal.y / scaleY, normal.z / scaleXZ);
+    n.y -= under * oblate * 0.14;
+    n.x += wRipple * 0.05 * oblate;
+    n.z -= wRipple * 0.05 * oblate;
+    n = normalize(n);
+
+    // instanceMatrix holds pure translation + uniform scale (no rotation)
+    vec4 instWorld = modelMatrix * instanceMatrix * vec4(p, 1.0);
+    vWorldPos = instWorld.xyz;
+    vWorldNormal = normalize(mat3(modelMatrix) * n);
+
+    gl_Position = projectionMatrix * viewMatrix * instWorld;
+  }
+`;
+
+const BUBBLE_FRAG = /* glsl */ `
+  uniform vec3 uTorchPos;
+  uniform vec3 uTorchDir;
+  uniform vec3 uTorchColor;
+  uniform float uTorchIntensity;
+  uniform vec3 uRimLightPos;
+  uniform float uFogDensity;
+
+  varying vec3 vWorldPos;
+  varying vec3 vWorldNormal;
+  varying float vLife;
+  varying float vSize;
+
+  void main() {
+    float fadeIn = smoothstep(0.0, 0.07, vLife);
+    float fadeOutRaw = 1.0 - smoothstep(0.56, 1.0, vLife);
+    float fadeOut = fadeOutRaw * fadeOutRaw;
+    float lifeAlpha = fadeIn * fadeOut;
+    if (lifeAlpha <= 0.002) discard;
+
+    vec3 N = normalize(vWorldNormal);
+    vec3 toCam = cameraPosition - vWorldPos;
+    float camDist = length(toCam);
+    vec3 V = toCam / max(camDist, 0.0001);
+
+    // FogExp2 matching AbyssSceneRig (clamps cleanly to #000000 at abyss distance)
+    float fogArg = uFogDensity * camDist;
+    float fogFactor = exp(-(fogArg * fogArg));
+    float nearFade = smoothstep(0.14, 0.36, camDist);
+    float vis = lifeAlpha * fogFactor * nearFade;
+    if (vis <= 0.002) discard;
+
+    // Smooth spherical grazing angle + soft 1px anti-aliased edge feather (no harsh white wire ring!)
+    float ndotv = clamp(dot(N, V), 0.0, 1.0);
+    float edgeFeather = smoothstep(0.0, 0.13, ndotv);
+    float fresnelSoft = pow(1.0 - ndotv, 2.20);
+    float fresnelRim = pow(1.0 - ndotv, 4.10) * edgeFeather;
+
+    // Torch illumination: direct beam cone + generous underwater local scatter around diver
+    vec3 fromTorch = vWorldPos - uTorchPos;
+    float torchDist = length(fromTorch);
+    vec3 dirFromTorch = fromTorch / max(torchDist, 0.0001);
+    vec3 L_torch = -dirFromTorch;
+    float cosAng = dot(dirFromTorch, normalize(uTorchDir));
+    float inCone = smoothstep(0.35, 0.86, cosAng);
+    float localScatter = smoothstep(7.5, 0.35, torchDist) * 0.78;
+    float torchAtten = 1.0 / (1.0 + 0.055 * torchDist * torchDist);
+    float torchFactor = clamp((inCone * 1.10 + localScatter) * torchAtten, 0.0, 1.35) * uTorchIntensity;
+
+    // Personal rim light fallback so calm bubbles softly glint even outside the direct torch cone
+    vec3 toRim = uRimLightPos - vWorldPos;
+    float rimDist = length(toRim);
+    vec3 L_rim = toRim / max(rimDist, 0.0001);
+    float rimAtten = 1.0 / (1.0 + 0.14 * rimDist * rimDist);
+
+    // Offset key light direction biased toward torch + slightly upward for unmistakable glass-sphere glint
+    vec3 L_key = normalize(
+      mix(
+        L_rim + vec3(0.16, 0.42, 0.08),
+        L_torch + vec3(0.22, 0.46, -0.06),
+        clamp(torchFactor * 0.76, 0.25, 0.88)
+      )
+    );
+
+    // 1) Faint translucent glassy interior volume (reads as 3D transparent orb, never an empty flat ring)
+    float sphereCenter = pow(ndotv, 1.10);
+    float internalLight = clamp(dot(N, L_key) * 0.5 + 0.5, 0.0, 1.0);
+    float bodyGrad = mix(0.32, 1.0, internalLight) * (0.48 + 0.52 * sphereCenter);
+
+    // 2) Directional soft grazing Fresnel rim (brighter on light-facing arc, softer cool-aqua on shadow side)
+    float rimDirMod = 0.48 + 0.52 * clamp(dot(N, L_key) * 0.62 + 0.38, 0.0, 1.0);
+    float rimTopMod = 0.74 + 0.26 * clamp(N.y * 0.5 + 0.5, 0.0, 1.0);
+
+    // 3) Small crisp bright specular pinpoint offset toward the light + delicate soft sheen
+    vec3 H_key = normalize(L_key + V);
+    float specPinpoint = pow(max(dot(N, H_key), 0.0), 120.0);
+    float specSheen = pow(max(dot(N, H_key), 0.0), 26.0) * 0.18;
+
+    // 4) Subtle opposite-rim internal meniscus caustic crescent
+    vec3 H_caustic = normalize(-L_key + V * 0.82);
+    float caustic = pow(max(dot(N, H_caustic), 0.0), 14.0) * fresnelSoft * 0.34;
+
+    // Subtle personal rim light secondary glint
+    vec3 H_rim = normalize(L_rim + V);
+    float specRim = pow(max(dot(N, H_rim), 0.0), 64.0) * rimAtten * 0.48;
+
+    // Cool underwater glass palette softly warmed by dive torch
+    vec3 coolGlass = vec3(0.60, 0.86, 0.96);
+    vec3 interiorTint = mix(vec3(0.34, 0.62, 0.76), uTorchColor * 0.78, clamp(torchFactor * 0.36, 0.0, 0.44));
+    vec3 rimTint = mix(coolGlass, uTorchColor, clamp(torchFactor * 0.46, 0.0, 0.56));
+    vec3 specTint = mix(vec3(0.94, 0.99, 1.0), uTorchColor, 0.52);
+
+    float lightGain = 0.68 + 0.64 * torchFactor + 0.34 * rimAtten;
+
+    vec3 interiorRgb = interiorTint * (0.14 * bodyGrad * lightGain);
+    vec3 rimRgb = rimTint * (fresnelSoft * 0.40 + fresnelRim * 0.56) * rimDirMod * rimTopMod * lightGain;
+    vec3 specRgb =
+      specTint * (specPinpoint * 2.45 + specSheen * 0.55) * (0.58 + 0.78 * torchFactor) +
+      rimTint * (caustic * lightGain + specRim);
+
+    // Premultiplied transparent glass output (CustomBlending: One, OneMinusSrcAlpha)
+    float glassAlpha = clamp(
+      (0.10 * bodyGrad + (fresnelSoft * 0.34 + fresnelRim * 0.42) * rimDirMod + specPinpoint * 0.55) *
+        lightGain *
+        vis,
+      0.0,
+      0.76
+    );
+    vec3 outRgb = (interiorRgb + rimRgb + specRgb) * vis;
+    gl_FragColor = vec4(outRgb, glassAlpha);
+  }
+`;
 
 export class DiegeticGearDisplay {
   // 1. Back-tank PSI LED bar (1 InstancedMesh = 1 draw call)
@@ -25,20 +199,56 @@ export class DiegeticGearDisplay {
   private wristRedrawAccum = WRIST_REDRAW_INTERVAL;
   private maxDepthFtRecorded = 0;
 
-  // 3. Exhaust Bubble Stream (InstancedMesh, ~200 bubbles, 1 draw call)
+  // 3. Exhaust Bubble Stream (InstancedMesh, 256 cap, 1 draw call, back-to-front sorted)
   public readonly bubbleMesh: THREE.InstancedMesh;
+  private readonly bubbleUniforms: {
+    uTime: { value: number };
+    uTorchPos: { value: THREE.Vector3 };
+    uTorchDir: { value: THREE.Vector3 };
+    uTorchColor: { value: THREE.Color };
+    uTorchIntensity: { value: number };
+    uRimLightPos: { value: THREE.Vector3 };
+    uFogDensity: { value: number };
+  };
+
+  // Simulation pools (zero per-frame heap allocations)
   private readonly bubbleActive = new Uint8Array(BUBBLE_COUNT);
   private readonly bubbleAge = new Float32Array(BUBBLE_COUNT);
   private readonly bubbleLife = new Float32Array(BUBBLE_COUNT);
   private readonly bubblePos = new Float32Array(BUBBLE_COUNT * 3);
   private readonly bubbleVel = new Float32Array(BUBBLE_COUNT * 3);
   private readonly bubbleBaseRadius = new Float32Array(BUBBLE_COUNT);
+  private readonly bubbleSpawnAta = new Float32Array(BUBBLE_COUNT);
   private readonly bubblePhase = new Float32Array(BUBBLE_COUNT);
+  private readonly bubbleWobbleAmp = new Float32Array(BUBBLE_COUNT);
+  private readonly bubbleWobbleFreq = new Float32Array(BUBBLE_COUNT);
+  private readonly bubbleCurrentRadius = new Float32Array(BUBBLE_COUNT);
+
+  // Per-instance GPU attributes (phase / size / life) written in back-to-front sorted order
+  private readonly instPhaseAttr: THREE.InstancedBufferAttribute;
+  private readonly instSizeAttr: THREE.InstancedBufferAttribute;
+  private readonly instLifeAttr: THREE.InstancedBufferAttribute;
+  private readonly instPhaseArr = new Float32Array(BUBBLE_COUNT);
+  private readonly instSizeArr = new Float32Array(BUBBLE_COUNT);
+  private readonly instLifeArr = new Float32Array(BUBBLE_COUNT);
+
+  // Pre-allocated back-to-front sort buffers (zero GC)
+  private readonly sortIndices = new Int16Array(BUBBLE_COUNT);
+  private readonly sortDistSq = new Float32Array(BUBBLE_COUNT);
+
+  // Burst emission state synced strictly to respiratory exhale cycle
   private bubbleCursor = 0;
-  private bubbleSpawnAccum = 0;
+  private wasExhaling = false;
+  private burstCooldown = 0;
 
   // Reusable scratch objects (zero per-frame allocations)
   private readonly emitterPos = new THREE.Vector3();
+  private readonly emitterQuat = new THREE.Quaternion();
+  private readonly headRight = new THREE.Vector3(1, 0, 0);
+  private readonly headUp = new THREE.Vector3(0, 1, 0);
+  private readonly headBack = new THREE.Vector3(0, 0, 1);
+  private readonly torchQuat = new THREE.Quaternion();
+  private readonly camPosScratch = new THREE.Vector3();
   private readonly dummyMatrix = new THREE.Matrix4();
   private readonly dummyPos = new THREE.Vector3();
   private readonly dummyQuat = new THREE.Quaternion();
@@ -90,30 +300,50 @@ export class DiegeticGearDisplay {
     // Initial draw so frame 0 (?wrist=1) immediately has crisp analog dials (at -25m = 82 ft)
     this.drawAnalogWristConsole(82.0, 3000, 3000, 0.22);
 
-    // --- Build Exhaust Bubble InstancedMesh (420 bubbles, 1 draw call) ---
-    const bubbleGeo = new THREE.IcosahedronGeometry(1.0, 1);
-    const bubbleMat = new THREE.MeshStandardMaterial({
-      color: 0xf2fcff,
-      emissive: new THREE.Color(0x88b8c8),
-      emissiveIntensity: 0.78,
-      roughness: 0.12,
-      metalness: 0.10,
+    // --- Build Transparent Fresnel Glass/Air Bubble InstancedMesh (256 cap, 1 draw call) ---
+    const bubbleGeo = new THREE.SphereGeometry(1.0, 18, 14);
+    this.instPhaseAttr = new THREE.InstancedBufferAttribute(this.instPhaseArr, 1);
+    this.instSizeAttr = new THREE.InstancedBufferAttribute(this.instSizeArr, 1);
+    this.instLifeAttr = new THREE.InstancedBufferAttribute(this.instLifeArr, 1);
+    this.instPhaseAttr.setUsage(THREE.DynamicDrawUsage);
+    this.instSizeAttr.setUsage(THREE.DynamicDrawUsage);
+    this.instLifeAttr.setUsage(THREE.DynamicDrawUsage);
+
+    bubbleGeo.setAttribute('aBubblePhase', this.instPhaseAttr);
+    bubbleGeo.setAttribute('aBubbleSize', this.instSizeAttr);
+    bubbleGeo.setAttribute('aBubbleLife', this.instLifeAttr);
+
+    this.bubbleUniforms = {
+      uTime: { value: 0 },
+      uTorchPos: { value: new THREE.Vector3() },
+      uTorchDir: { value: new THREE.Vector3(0, 0, -1) },
+      uTorchColor: { value: new THREE.Color(0xfff0d0) },
+      uTorchIntensity: { value: 1.0 },
+      uRimLightPos: { value: new THREE.Vector3() },
+      uFogDensity: { value: FOG_DENSITY },
+    };
+
+    const bubbleMat = new THREE.ShaderMaterial({
+      vertexShader: BUBBLE_VERT,
+      fragmentShader: BUBBLE_FRAG,
+      uniforms: this.bubbleUniforms,
       transparent: true,
-      opacity: 0.78,
       depthWrite: false,
+      depthTest: true,
+      blending: THREE.CustomBlending,
+      blendEquation: THREE.AddEquation,
+      blendSrc: THREE.OneFactor,
+      blendDst: THREE.OneMinusSrcAlphaFactor,
+      side: THREE.FrontSide,
     });
+
     this.bubbleMesh = new THREE.InstancedMesh(bubbleGeo, bubbleMat, BUBBLE_COUNT);
     this.bubbleMesh.name = 'ExhaustBubbleStream';
     this.bubbleMesh.frustumCulled = false;
+    this.bubbleMesh.renderOrder = 4;
+    this.bubbleMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    this.bubbleMesh.count = 0;
 
-    // Hide all unused bubble instances initially (scale 0)
-    this.dummyPos.set(0, -9999, 0);
-    this.dummyScale.set(0, 0, 0);
-    this.dummyMatrix.compose(this.dummyPos, this.dummyQuat, this.dummyScale);
-    for (let i = 0; i < BUBBLE_COUNT; i++) {
-      this.bubbleMesh.setMatrixAt(i, this.dummyMatrix);
-    }
-    this.bubbleMesh.instanceMatrix.needsUpdate = true;
     scene.add(this.bubbleMesh);
   }
 
@@ -126,7 +356,8 @@ export class DiegeticGearDisplay {
     headingRad: number,
     panic: number,
     breath: BreathState,
-    isPanicKicking = false
+    isPanicKicking = false,
+    camera?: THREE.Camera
   ): void {
     this.elapsed += dt;
     if (depthFt > this.maxDepthFtRecorded) {
@@ -143,8 +374,8 @@ export class DiegeticGearDisplay {
       this.drawAnalogWristConsole(depthFt, psi, maxPsi, headingRad);
     }
 
-    // 3. Update & Spawn Mouthpiece Exhaust Bubbles
-    this.updateBubbles(dt, rig, panic, breath, isPanicKicking);
+    // 3. Update & Spawn Exhale-Synced Glass/Air Bubbles
+    this.updateBubbles(dt, rig, panic, breath, isPanicKicking, camera);
   }
 
   private updatePsiLedBar(psi: number, maxPsi: number): void {
@@ -186,109 +417,238 @@ export class DiegeticGearDisplay {
     rig: DiverRig,
     panic: number,
     breath: BreathState,
-    isPanicKicking: boolean
+    isPanicKicking: boolean,
+    camera?: THREE.Camera
   ): void {
+    // Sync bubble shader uniforms with torch & rim light (zero allocations)
+    this.bubbleUniforms.uTime.value = this.elapsed;
+    rig.torchMount.getWorldPosition(this.bubbleUniforms.uTorchPos.value);
+    rig.torchMount.getWorldQuaternion(this.torchQuat);
+    this.bubbleUniforms.uTorchDir.value.set(0, 0, -1).applyQuaternion(this.torchQuat).normalize();
+    this.bubbleUniforms.uTorchIntensity.value = rig.getTorchSpillStrength();
+    rig.rimLightMount.getWorldPosition(this.bubbleUniforms.uRimLightPos.value);
+
+    // Get mouthpiece emitter world position & orientation for left/right exhaust whiskers
     rig.mouthpieceEmitter.getWorldPosition(this.emitterPos);
+    rig.mouthpieceEmitter.getWorldQuaternion(this.emitterQuat);
+    this.headRight.set(1, 0, 0).applyQuaternion(this.emitterQuat).normalize();
+    this.headUp.set(0, 1, 0).applyQuaternion(this.emitterQuat).normalize();
+    this.headBack.set(0, 0, 1).applyQuaternion(this.emitterQuat).normalize();
 
-    // Calm = spaced exhale plumes (~22/s); Panic = violent churning bubble torrent (~260/s + agitated puffs)
+    // Exhale-synchronized cluster burst emission (strictly synced to the respiratory cycle driving audio & chest swell)
     const effectivePanic = isPanicKicking ? Math.max(panic, 0.85) : panic;
-    let rate = 0;
-    if (breath.isExhaling && breath.exhaleIntensity > 0.06) {
-      rate = THREE.MathUtils.lerp(22, 260, effectivePanic) * breath.exhaleIntensity;
-    }
-    if (effectivePanic > 0.15) {
-      // Dense agitated regulator bubble torrent surging continuously during panic swim
-      rate += effectivePanic * 135;
-    }
+    const exhalingNow = breath.isExhaling && breath.exhaleIntensity > 0.05;
 
-    if (rate > 0.1) {
-      this.bubbleSpawnAccum += rate * dt;
-      while (this.bubbleSpawnAccum >= 1.0) {
-        this.bubbleSpawnAccum -= 1.0;
-        this.spawnBubble(effectivePanic);
+    if (exhalingNow) {
+      if (!this.wasExhaling) {
+        // Trigger first glassy cluster immediately as each exhale begins
+        this.burstCooldown = 0;
+      }
+      this.burstCooldown -= dt;
+      if (this.burstCooldown <= 0) {
+        this.spawnExhaleCluster(effectivePanic, breath.exhaleIntensity);
+        // Calm = steady small rhythmic puffs (~0.24s apart across the 2.2s exhale);
+        // Panic = rapid heavy bursts (~0.10s apart during frantic panic exhales)
+        const baseInterval = THREE.MathUtils.lerp(0.24, 0.10, effectivePanic);
+        this.burstCooldown = baseInterval * (0.82 + Math.random() * 0.36);
       }
     } else {
-      this.bubbleSpawnAccum = Math.min(this.bubbleSpawnAccum, 0.25);
+      this.burstCooldown = 0;
     }
+    this.wasExhaling = exhalingNow;
 
-    let anyChanged = false;
+    // Camera position for back-to-front transparent instance sorting
+    if (camera) {
+      camera.getWorldPosition(this.camPosScratch);
+    } else {
+      this.camPosScratch.copy(this.emitterPos).addScaledVector(this.headBack, 2.8);
+    }
+    const camX = this.camPosScratch.x;
+    const camY = this.camPosScratch.y;
+    const camZ = this.camPosScratch.z;
+
+    // Step physics, compute Boyle's Law expansion, and collect active slots for back-to-front sorting
+    const dragFactor = Math.exp(-2.8 * dt);
+    let activeCount = 0;
+
     for (let i = 0; i < BUBBLE_COUNT; i++) {
       if (this.bubbleActive[i] === 0) continue;
-      anyChanged = true;
 
       const age = this.bubbleAge[i]! + dt;
       const life = this.bubbleLife[i]!;
-
       if (age >= life) {
         this.bubbleActive[i] = 0;
-        this.dummyPos.set(0, -9999, 0);
-        this.dummyScale.set(0, 0, 0);
-        this.dummyMatrix.compose(this.dummyPos, this.dummyQuat, this.dummyScale);
-        this.bubbleMesh.setMatrixAt(i, this.dummyMatrix);
         continue;
       }
-
       this.bubbleAge[i] = age;
+
       const i3 = i * 3;
       const phase = this.bubblePhase[i]!;
+      const wobAmp = this.bubbleWobbleAmp[i]!;
+      const wobFreq = this.bubbleWobbleFreq[i]!;
 
-      // Drag lateral velocity & apply buoyant rise (+Y) with sinusoidal wobble
-      this.bubbleVel[i3] = this.bubbleVel[i3]! * Math.max(0, 1 - 2.6 * dt);
-      this.bubbleVel[i3 + 2] = this.bubbleVel[i3 + 2]! * Math.max(0, 1 - 2.6 * dt);
+      // Horizontal exhaust ejection velocity decays in water drag; buoyancy rises steadily along +Y
+      const vx = this.bubbleVel[i3]! * dragFactor;
+      const vy = this.bubbleVel[i3 + 1]!;
+      const vz = this.bubbleVel[i3 + 2]! * dragFactor;
+      this.bubbleVel[i3] = vx;
+      this.bubbleVel[i3 + 2] = vz;
 
-      const wobbleX = Math.sin(age * 5.2 + phase) * 0.22;
-      const wobbleZ = Math.cos(age * 4.6 + phase * 1.3) * 0.22;
+      const driftX = Math.sin(age * wobFreq + phase) * wobAmp;
+      const driftZ = Math.cos(age * (wobFreq * 0.87) + phase * 1.41) * wobAmp;
 
-      const px = this.bubblePos[i3]! + (this.bubbleVel[i3]! + wobbleX) * dt;
-      const py = this.bubblePos[i3 + 1]! + this.bubbleVel[i3 + 1]! * dt;
-      const pz = this.bubblePos[i3 + 2]! + (this.bubbleVel[i3 + 2]! + wobbleZ) * dt;
+      const px = this.bubblePos[i3]! + (vx + driftX) * dt;
+      let py = this.bubblePos[i3 + 1]! + vy * dt;
+      const pz = this.bubblePos[i3 + 2]! + (vz + driftZ) * dt;
+
+      // Stop bubbles at the water surface (y = 0)
+      if (py >= -0.05) {
+        this.bubbleActive[i] = 0;
+        continue;
+      }
 
       this.bubblePos[i3] = px;
       this.bubblePos[i3 + 1] = py;
       this.bubblePos[i3 + 2] = pz;
 
-      // Expand slightly as they rise, then taper smoothly near end of life
-      const t = age / life;
-      const fadeIn = Math.min(1, t * 8);
-      const fadeOut = Math.min(1, (1 - t) * 4);
-      const expand = 1.0 + t * 0.55;
-      const r = this.bubbleBaseRadius[i]! * expand * fadeIn * fadeOut;
+      // Exact Boyle's Law expansion: radius scales with (ambientAta_spawn / ambientAta_curr)^(1/3)
+      const currDepthFt = Math.max(0, -py * METERS_TO_FEET);
+      const currAta = 1.0 + currDepthFt / 33.0;
+      const boyleScale = Math.cbrt(this.bubbleSpawnAta[i]! / currAta);
 
-      this.dummyPos.set(px, py, pz);
-      // Slight oblate flattening for rising underwater bubbles
-      this.dummyScale.set(r * 1.15, r * 0.85, r * 1.15);
-      this.dummyMatrix.compose(this.dummyPos, this.dummyQuat, this.dummyScale);
-      this.bubbleMesh.setMatrixAt(i, this.dummyMatrix);
+      // Gentle emerge pop-in over the first 0.08s from the regulator exhaust tee
+      const emerge = Math.min(1.0, 0.35 + (age / 0.08) * 0.65);
+      this.bubbleCurrentRadius[i] = this.bubbleBaseRadius[i]! * boyleScale * emerge;
+
+      // Record active slot and squared distance to camera for back-to-front sorting
+      const dx = px - camX;
+      const dy = py - camY;
+      const dz = pz - camZ;
+      this.sortIndices[activeCount] = i;
+      this.sortDistSq[activeCount] = dx * dx + dy * dy + dz * dz;
+      activeCount++;
     }
 
-    if (anyChanged) {
+    // Back-to-front insertion sort (descending distance to camera; O(n) for nearly sorted pools, 0 allocs)
+    for (let k = 1; k < activeCount; k++) {
+      const idxKey = this.sortIndices[k]!;
+      const distKey = this.sortDistSq[k]!;
+      let j = k - 1;
+      while (j >= 0 && this.sortDistSq[j]! < distKey) {
+        this.sortIndices[j + 1] = this.sortIndices[j]!;
+        this.sortDistSq[j + 1] = this.sortDistSq[j]!;
+        j--;
+      }
+      this.sortIndices[j + 1] = idxKey;
+      this.sortDistSq[j + 1] = distKey;
+    }
+
+    // Upload sorted active instances to GPU (matrices + per-instance phase/size/life attributes)
+    for (let k = 0; k < activeCount; k++) {
+      const slot = this.sortIndices[k]!;
+      const s3 = slot * 3;
+      const r = this.bubbleCurrentRadius[slot]!;
+
+      this.dummyPos.set(
+        this.bubblePos[s3]!,
+        this.bubblePos[s3 + 1]!,
+        this.bubblePos[s3 + 2]!
+      );
+      this.dummyScale.set(r, r, r);
+      this.dummyMatrix.compose(this.dummyPos, this.dummyQuat, this.dummyScale);
+      this.bubbleMesh.setMatrixAt(k, this.dummyMatrix);
+
+      this.instPhaseArr[k] = this.bubblePhase[slot]!;
+      this.instSizeArr[k] = r;
+      this.instLifeArr[k] = this.bubbleAge[slot]! / this.bubbleLife[slot]!;
+    }
+
+    this.bubbleMesh.count = activeCount;
+    if (activeCount > 0) {
       this.bubbleMesh.instanceMatrix.needsUpdate = true;
+      this.instPhaseAttr.needsUpdate = true;
+      this.instSizeAttr.needsUpdate = true;
+      this.instLifeAttr.needsUpdate = true;
     }
   }
 
-  private spawnBubble(panic: number): void {
-    const i = this.bubbleCursor;
-    this.bubbleCursor = (this.bubbleCursor + 1) % BUBBLE_COUNT;
+  private spawnExhaleCluster(panic: number, exhaleIntensity: number): void {
+    // Calm = clearly readable small exhale clusters (6-10 bubbles per puff);
+    // Panic = dense rapid bursts (14-22 bubbles per puff)
+    const intensityScale = 0.65 + 0.35 * exhaleIntensity;
+    const baseCount = THREE.MathUtils.lerp(8.5, 20.0, panic) * intensityScale;
+    const count = Math.max(4, Math.round(baseCount + (Math.random() - 0.5) * 3));
 
-    const i3 = i * 3;
-    const spread = 0.04 + panic * 0.045;
-    const side = Math.random() < 0.5 ? -1 : 1; // exhaust exits left/right regulator tee
+    const spawnDepthFt = Math.max(0, -this.emitterPos.y * METERS_TO_FEET);
+    const spawnAta = 1.0 + spawnDepthFt / 33.0;
 
-    this.bubbleActive[i] = 1;
-    this.bubbleAge[i] = 0;
-    this.bubbleLife[i] = 2.0 + Math.random() * 2.2;
-    this.bubblePos[i3] = this.emitterPos.x + side * (0.04 + Math.random() * 0.03);
-    this.bubblePos[i3 + 1] = this.emitterPos.y + (Math.random() - 0.5) * 0.03;
-    this.bubblePos[i3 + 2] = this.emitterPos.z + (Math.random() - 0.5) * 0.03;
+    for (let b = 0; b < count; b++) {
+      const i = this.bubbleCursor;
+      this.bubbleCursor = (this.bubbleCursor + 1) % BUBBLE_COUNT;
+      const i3 = i * 3;
 
-    this.bubbleVel[i3] = side * (0.20 + Math.random() * 0.45) + (Math.random() - 0.5) * spread * 7;
-    this.bubbleVel[i3 + 1] = 0.78 + Math.random() * 0.72 + panic * 0.42;
-    this.bubbleVel[i3 + 2] = (Math.random() - 0.5) * (0.38 + panic * 0.48);
+      // Alternate left/right regulator exhaust tee whiskers
+      const side = (b & 1) === 0 ? -1 : 1;
 
-    // Varied realistic bubble sizes: mostly fine shimmering bubbles + occasional larger pockets
-    const sizeRand = Math.random();
-    this.bubbleBaseRadius[i] = 0.008 + sizeRand * sizeRand * (0.028 + panic * 0.014);
-    this.bubblePhase[i] = Math.random() * Math.PI * 2;
+      // Varied physical bubble radii readable at normal third-person distance:
+      // fine satellites (1.7-2.8cm), crisp medium spheres (2.8-4.4cm), hero oblate bubbles (4.4-5.9cm)
+      const u = Math.random();
+      let radius: number;
+      if (u < 0.42) {
+        radius = 0.017 + Math.random() * 0.011;
+      } else if (u < 0.82) {
+        radius = 0.028 + Math.random() * 0.016;
+      } else {
+        radius = 0.044 + Math.random() * (0.014 + panic * 0.008);
+      }
+
+      // Emerge cleanly out of left/right exhaust whiskers so plumes merge organically above the hood/tanks
+      const sideDist = side * (0.056 + Math.random() * 0.028);
+      const jitterUp = 0.022 + Math.random() * 0.036;
+      const jitterBack = (Math.random() - 0.30) * 0.045;
+
+      this.bubbleActive[i] = 1;
+      this.bubbleAge[i] = 0;
+      this.bubbleLife[i] = 4.2 + Math.random() * 2.0;
+      this.bubbleBaseRadius[i] = radius;
+      this.bubbleSpawnAta[i] = spawnAta;
+      this.bubblePhase[i] = Math.random() * Math.PI * 2;
+
+      // Natural lateral drift wobble scaling gently with bubble diameter
+      const sizeNorm = Math.max(0, Math.min(1, (radius - 0.017) / 0.044));
+      this.bubbleWobbleAmp[i] = 0.09 + sizeNorm * 0.14 + Math.random() * 0.06;
+      this.bubbleWobbleFreq[i] = 2.6 + (1.0 - sizeNorm) * 2.0 + Math.random() * 0.9;
+
+      this.bubblePos[i3] =
+        this.emitterPos.x +
+        this.headRight.x * sideDist +
+        this.headUp.x * jitterUp +
+        this.headBack.x * jitterBack;
+      this.bubblePos[i3 + 1] =
+        this.emitterPos.y +
+        this.headRight.y * sideDist +
+        this.headUp.y * jitterUp +
+        this.headBack.y * jitterBack;
+      this.bubblePos[i3 + 2] =
+        this.emitterPos.z +
+        this.headRight.z * sideDist +
+        this.headUp.z * jitterUp +
+        this.headBack.z * jitterBack;
+
+      // Natural outward exhaust ejection that blends organically into a cohesive rising bubble plume
+      const puffOut = side * (0.16 + Math.random() * 0.24 + panic * 0.16);
+      const puffBack = 0.06 + Math.random() * 0.16 + panic * 0.12;
+      const puffRandX = (Math.random() - 0.5) * (0.28 + panic * 0.24);
+      const puffRandZ = (Math.random() - 0.5) * (0.26 + panic * 0.24);
+
+      this.bubbleVel[i3] =
+        this.headRight.x * puffOut + this.headBack.x * puffBack + puffRandX;
+      // Realistic buoyant rise speed (~0.40-0.88 m/s calm) so exhale clusters stay visible above diver
+      this.bubbleVel[i3 + 1] =
+        0.38 + sizeNorm * 0.42 + Math.random() * 0.14 + panic * 0.24;
+      this.bubbleVel[i3 + 2] =
+        this.headRight.z * puffOut + this.headBack.z * puffBack + puffRandZ;
+    }
   }
 
   private drawAnalogWristConsole(
