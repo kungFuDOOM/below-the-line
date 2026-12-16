@@ -387,6 +387,9 @@ function buildCorrugatedHose(
   return tube;
 }
 
+/** Uniform scale of the hooded head bone (hood, mask, strap, regulator, backup light). */
+const HEAD_SCALE = 1.3;
+
 /** Twin-set cylinder radius (~11cm diameter slim steel cylinder at this rig's body scale). */
 const TANK_R = 0.056;
 /** Lathe-local end of the straight barrel / start of the shallow bottom dome (toward the hips). */
@@ -1037,7 +1040,7 @@ ${
 if ( vBtlRimBoost > 0.001 ) {
   float btlHeadFresnel = pow( 1.0 - btlNdotV, 2.05 );
   float btlHeadBias = 0.74 + 0.26 * clamp( btlWN.y * 0.55 + 0.45, 0.0, 1.0 );
-  totalEmissiveRadiance += btlRimTint * ( btlHeadFresnel * 0.28 * btlHeadBias * ( 0.78 + 0.22 * btlWrapRim ) * vBtlRimBoost );
+  totalEmissiveRadiance += btlRimTint * ( btlHeadFresnel * 0.46 * btlHeadBias * ( 0.78 + 0.22 * btlWrapRim ) * vBtlRimBoost );
 }`
     : ''
 }
@@ -1385,7 +1388,7 @@ export class DiverRig {
 
     // 4d. Dark vulcanized silicone mask strap (sleek dark rubber band — subtle sheen, not pale stripes)
     const maskStrapMat = new THREE.MeshStandardMaterial({
-      color: 0x232c35,
+      color: 0x34424e,
       roughness: 0.64,
       roughnessMap: tex.neopreneRoughness,
       normalMap: tex.neopreneNormal,
@@ -1398,9 +1401,9 @@ export class DiverRig {
       side: THREE.FrontSide,
     });
     applyDiverRimShader(maskStrapMat, this.sharedLightUniforms, {
-      rimHex: 0x4c7182,
-      rimStrength: 0.24,
-      rimPower: 2.35,
+      rimHex: 0x5a8496,
+      rimStrength: 0.38,
+      rimPower: 2.1,
       bodyFill: 0.92,
       spillWeight: 0.80,
       specWeight: 0.22,
@@ -1585,10 +1588,10 @@ export class DiverRig {
     //     trapezius/shoulders into the hooded head above the twin tanks)
     const torsoRings: LoftRing[] = [
       // Upper hooded neck tucked seamlessly into hood skull base at headPivot (0, 0.164, -0.454)
-      { z: -0.482, rx: 0.064, ry: 0.063, cy: 0.178 },
-      { z: -0.454, rx: 0.069, ry: 0.068, cy: 0.158 },
-      { z: -0.418, rx: 0.074, ry: 0.070, cy: 0.126 },
-      { z: -0.380, rx: 0.094, ry: 0.076, cy: 0.084 },
+      { z: -0.482, rx: 0.068, ry: 0.066, cy: 0.178 },
+      { z: -0.454, rx: 0.074, ry: 0.072, cy: 0.158 },
+      { z: -0.418, rx: 0.084, ry: 0.077, cy: 0.126 },
+      { z: -0.380, rx: 0.106, ry: 0.082, cy: 0.084 },
       { z: -0.340, rx: 0.156, ry: 0.090, cy: 0.042, topScale: 1.04, botScale: 0.96 },
       // Broad muscular shoulders & trapezius yoke
       { z: -0.295, rx: 0.212, ry: 0.102, cy: 0.004, topScale: 0.98, botScale: 0.98 },
@@ -1876,7 +1879,17 @@ export class DiverRig {
       };
 
       wetsuitParts.push(
-        bakeSkinnedPart(buildLoftedTube(legRings, 18, 0.9, 2.2), legWeight, [side * 0.115, -0.02, 0.29])
+        bakeSkinnedPart(
+          buildLoftedTube(legRings, 18, 0.9, 2.2),
+          legWeight,
+          [side * 0.115, -0.02, 0.29],
+          undefined,
+          undefined,
+          undefined,
+          // Subtle rim/fill lift on the legs so the near thighs read as rounded neoprene volume,
+          // not flat dark tubes (strongest on the upper/dorsal surface, fading toward the booties)
+          (_x, y, z) => 0.42 * smoothstep(-0.06, 0.06, y) * (1 - 0.5 * smoothstep(0.6, 1.2, z))
+        )
       );
     }
 
@@ -1891,6 +1904,11 @@ export class DiverRig {
     this.root.updateMatrixWorld(true);
     const skeleton = new THREE.Skeleton(bones);
     wetsuitSkinnedMesh.bind(skeleton);
+
+    // Realistic head proportion: the hooded head (skinned hood + all head hardware parented to
+    // headPivot) is scaled up AFTER binding so the bind inverses stay unscaled and the bone scale
+    // carries through skinning. Hood width ~0.25m vs the twinset's ~0.27m across both barrels.
+    this.headPivot.scale.setScalar(HEAD_SCALE);
 
     // =========================================================================
     // 2. BCD WING + HARNESS, TWIN ROUNDED STEEL TANKS & REGULATOR HOSES
@@ -2327,8 +2345,8 @@ export class DiverRig {
             new THREE.Vector3(0.099, 0.088, -0.078),
             new THREE.Vector3(0.096, 0.072, -0.154),
           ],
-          0.0044,
-          0.0085,
+          0.0062,
+          0.0150,
           24,
           new THREE.Vector3(0, 1, 0)
         )
@@ -2345,8 +2363,8 @@ export class DiverRig {
             new THREE.Vector3(0.100, 0.076, -0.078),
             new THREE.Vector3(0.096, 0.066, -0.154),
           ],
-          0.0044,
-          0.0085,
+          0.0062,
+          0.0150,
           24,
           new THREE.Vector3(0, 1, 0)
         )

@@ -2,6 +2,15 @@ import * as THREE from 'three';
 import type { DiveController } from '../core/DiveController';
 import type { DiverRig } from './DiverRig';
 
+// VISUAL trim only: the rendered body rides slightly head-up around the root (hips), like a real
+// cave diver in trim, so the head/shoulders lift clear of the tanks and the hips/legs hang a bit
+// lower and fall below the chase camera instead of pointing at the lens. The physics body, the
+// collider, the camera pivot and the aim/torch ray are all unaffected (they never read the rig's
+// orientation; the torch aims at a world-space target and head/torso aim is body-relative).
+const VISUAL_TRIM_PITCH = 0.22; // ~12.6 deg head-up
+// Extra downward hang of the thighs at the hip in hover / frog (knees stay softly bent).
+const LEG_HANG = 0.16;
+
 export class DiverAnimator {
   private readonly rig: DiverRig;
 
@@ -60,7 +69,7 @@ export class DiverAnimator {
     const clampedPitch = wristZoomActive
       ? THREE.MathUtils.clamp(rawPitch, -0.28, 0.28)
       : rawPitch;
-    this.targetBodyEuler.set(clampedPitch, cameraYaw, 0, 'YXZ');
+    this.targetBodyEuler.set(clampedPitch + VISUAL_TRIM_PITCH, cameraYaw, 0, 'YXZ');
     this.bodyQuat.setFromEuler(this.targetBodyEuler);
     this.rig.root.quaternion.copy(this.bodyQuat);
     this.rig.root.updateMatrixWorld(true);
@@ -103,8 +112,8 @@ export class DiverAnimator {
 
     // 2. Smoothly rotate whole diver body in horizontal prone trim toward camera yaw
     // Panic introduces noticeable pitch/roll instability and slight nose-up/fins-down trim loss
-    const panicRoll = Math.cos(this.panicPhase * 0.72) * 0.25 * this.panicWeight;
-    const panicPitch = (0.14 + Math.sin(this.panicPhase * 0.85) * 0.16) * this.panicWeight;
+    const panicRoll = Math.cos(this.panicPhase * 0.72) * 0.18 * this.panicWeight;
+    const panicPitch = (0.08 + Math.sin(this.panicPhase * 0.85) * 0.12) * this.panicWeight;
     const strafeRoll = -controller.inputRight * 0.18;
 
     const hoverWeight = Math.max(0, 1 - this.frogWeight - this.panicWeight);
@@ -125,7 +134,12 @@ export class DiverAnimator {
       THREE.MathUtils.clamp(rawBodyPitch, -0.28, 0.28),
       this.wristWeight
     );
-    this.targetBodyEuler.set(bodyPitch, cameraYaw, panicRoll + strafeRoll + hoverRollSway, 'YXZ');
+    this.targetBodyEuler.set(
+      bodyPitch + VISUAL_TRIM_PITCH,
+      cameraYaw,
+      panicRoll + strafeRoll + hoverRollSway,
+      'YXZ'
+    );
     this.targetBodyQuat.setFromEuler(this.targetBodyEuler);
 
     const bodySlerp = 1 - Math.exp(-3.6 * dt);
@@ -184,7 +198,7 @@ export class DiverAnimator {
       0.04,
       this.wristWeight
     );
-    const headYaw = THREE.MathUtils.lerp(aimYaw * 0.55, 0.34, this.wristWeight);
+    const headYaw = THREE.MathUtils.lerp(aimYaw * 0.55, 0.2, this.wristWeight);
     this.scratchEuler.set(headPitch, headYaw, 0, 'YXZ');
     this.scratchQuat.setFromEuler(this.scratchEuler);
     this.headAimQuat.slerp(this.scratchQuat, aimSlerp);
@@ -291,9 +305,9 @@ export class DiverAnimator {
     // Note: legs extend along +Z, so +X rotation pitches legs DOWNWARD (-Y) and -X bends UPWARD (+Y).
 
     // 1) Trim Hover: crisp horizontal cave-diving trim (legs streamlined, knees slightly lifted, fins flat)
-    const hoverHipX = 0.06 + Math.sin(this.elapsed * 0.7) * 0.022;
-    const hoverHipY = 0.06;
-    const hoverKneeX = -0.26 + Math.cos(this.elapsed * 0.7) * 0.025;
+    const hoverHipX = 0.06 + LEG_HANG + Math.sin(this.elapsed * 0.7) * 0.022;
+    const hoverHipY = 0.04;
+    const hoverKneeX = -0.30 + Math.cos(this.elapsed * 0.7) * 0.025;
     const hoverAnkleX = 0.24;
 
     // 2) Controlled Frog-Kick (~0.75 Hz): clear horizontal outward knee-spread + power sweep + flat glide
@@ -323,19 +337,23 @@ export class DiverAnimator {
       frogAnkleFlare = 0;
     }
 
-    const frogHipX = 0.06 + frogKneeFlex * 0.04;   // thighs stay flat & horizontal
-    const frogHipY = 0.04 + frogSpread * 0.94;     // unmistakable wide horizontal outward sweep (~54 deg)
-    const frogHipZ = frogSpread * 0.38;            // external hip roll for flat frog sweep
-    const frogKneeX = -0.20 - frogKneeFlex * 0.58; // moderate dorsal flex keeping horizontal V visible
+    // Thighs hang just below the body line and dip a little further as they open, so the spread
+    // knees pass below the chase camera rather than sweeping across the lens
+    const frogHipX = 0.06 + LEG_HANG + frogKneeFlex * 0.04 + frogSpread * 0.10;
+    const frogHipY = 0.03 + frogSpread * 0.56;     // clear outward sweep (~32 deg), narrower toward the lens
+    const frogHipZ = frogSpread * 0.26;            // external hip roll for flat frog sweep
+    const frogKneeX = -0.20 - frogKneeFlex * 0.66; // knees fold so the fins carry the frog "V"
     const frogAnkleX = 0.20 + frogAnkleFlare;
     const frogAnkleY = frogSpread * 0.52;
 
     // 3) Panic Flutter-Kick (~3.6 Hz): unmistakable fast vertical scissor legs pitching fins sharply DOWNWARD
     const flutterL = Math.sin(this.panicPhase);
     const flutterR = -flutterL;
-    const panicHipXBase = 0.44; // loss of trim: legs drop ~25 deg downward
-    const panicHipXL = panicHipXBase + flutterL * 0.52; // swings [-0.08 .. +0.96 rad] vertically!
-    const panicHipXR = panicHipXBase + flutterR * 0.52;
+    // Loss of trim: legs drop ~30 deg downward. The up-stroke stops just below the body line so a
+    // thigh never sweeps up across the chase-camera lens; the scissor stays fast and wide downward.
+    const panicHipXBase = 0.52;
+    const panicHipXL = panicHipXBase + flutterL * 0.42; // swings [+0.10 .. +0.94 rad] vertically
+    const panicHipXR = panicHipXBase + flutterR * 0.42;
     const panicKneeXL = -0.06 - Math.max(0, -flutterL) * 0.42;
     const panicKneeXR = -0.06 - Math.max(0, -flutterR) * 0.42;
     const panicAnkleXL = 0.42 + Math.cos(this.panicPhase) * 0.42; // fins whip steeply downward
@@ -353,7 +371,7 @@ export class DiverAnimator {
     // Apply blended Left Leg
     this.rig.leftHip.rotation.set(
       nH * hoverHipX + nF * frogHipX + nP * panicHipXL,
-      -(nH * hoverHipY + nF * frogHipY + nP * 0.08),
+      -(nH * hoverHipY + nF * frogHipY + nP * 0.03),
       -(nF * frogHipZ)
     );
     this.rig.leftKnee.rotation.set(
@@ -370,7 +388,7 @@ export class DiverAnimator {
     // Apply blended Right Leg
     this.rig.rightHip.rotation.set(
       nH * hoverHipX + nF * frogHipX + nP * panicHipXR,
-      nH * hoverHipY + nF * frogHipY + nP * 0.08,
+      nH * hoverHipY + nF * frogHipY + nP * 0.03,
       nF * frogHipZ
     );
     this.rig.rightKnee.rotation.set(

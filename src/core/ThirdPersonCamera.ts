@@ -20,11 +20,11 @@ const PIVOT_FORWARD = 0.3;
 const PIVOT_UP = 0.18;
 // Arm offsets from the pivot in the camera's yaw/pitch basis.
 const EXPLORE_OFFSET_X = 0.64;
-const EXPLORE_OFFSET_Y = 0.42;
+const EXPLORE_OFFSET_Y = 0.56;
 const EXPLORE_DIST = 1.8;
 const EXPLORE_FOV = 58;
 // Extra downward pitch of the view ray relative to the aim direction (degrees).
-const EXPLORE_LOOK_DOWN_DEG = 13;
+const EXPLORE_LOOK_DOWN_DEG = 17;
 // Distance along the view ray used to build the look target.
 const LOOK_AHEAD = 8.0;
 
@@ -269,7 +269,7 @@ export class ThirdPersonCamera {
     this.camUp.crossVectors(this.camRight, this.aimDir).normalize();
 
     // 3. Target third-person spring-arm dimensions (Explore <-> VoidDread), measured from the
-    // upper-back pivot. Explore: (0.64 right, 0.42 up, 1.8 back); VoidDread: (0.92, 1.1, 5.2)
+    // upper-back pivot. Explore: (0.64 right, 0.56 up, 1.8 back); VoidDread: (0.92, 1.1, 5.2)
     const desiredDist = THREE.MathUtils.lerp(EXPLORE_DIST, VOID_DIST, this.voidDread);
     const desiredHeight = THREE.MathUtils.lerp(EXPLORE_OFFSET_Y, VOID_OFFSET_Y, this.voidDread);
     const desiredRight = THREE.MathUtils.lerp(EXPLORE_OFFSET_X, VOID_OFFSET_X, this.voidDread);
