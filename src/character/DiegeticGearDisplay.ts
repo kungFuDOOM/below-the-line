@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import type { DiverRig } from './DiverRig';
-import type { BreathState } from '../core/DiveController';
+import type { BreathState } from '../types';
+import type { PhysiologySim } from '../core/PhysiologySim';
 
 const LED_SEGMENTS = 10;
 const BUBBLE_COUNT = 256;
@@ -185,10 +186,13 @@ export class DiegeticGearDisplay {
   private readonly ledMesh: THREE.InstancedMesh;
   public readonly activeLedColor = new THREE.Color(0x189674);
   public activeLedPulse = 1.0;
+  public isRedStrobeOn = false;
+  public isWristDecoLedOn = false;
 
   private readonly colorCyan = new THREE.Color(0x189674);
   private readonly colorAmber = new THREE.Color(0xc87e16);
-  private readonly colorRed = new THREE.Color(0xdc1e1e);
+  private readonly colorRed = new THREE.Color(0xff221a);
+  private readonly colorRedAlarmBg = new THREE.Color(1.55, 0.055, 0.030);
   private readonly colorOff = new THREE.Color(0x090e0d);
   private readonly tempLedColor = new THREE.Color();
 
@@ -258,7 +262,7 @@ export class DiegeticGearDisplay {
 
   constructor(rig: DiverRig, scene: THREE.Scene) {
     // --- Build Back-Tank PSI LED Bar (10 slim segments inside 1 InstancedMesh) ---
-    const segGeo = new THREE.BoxGeometry(0.0076, 0.0026, 0.0062);
+    const segGeo = new THREE.BoxGeometry(0.0094, 0.0040, 0.0074);
     const segMat = new THREE.MeshBasicMaterial({
       color: 0xffffff,
       toneMapped: true,
@@ -298,7 +302,7 @@ export class DiegeticGearDisplay {
     rig.wristDisplayMaterial.needsUpdate = true;
 
     // Initial draw so frame 0 (?wrist=1) immediately has crisp analog dials (at -25m = 82 ft)
-    this.drawAnalogWristConsole(82.0, 3000, 3000, 0.22);
+    this.drawAnalogWristConsole(82.0, 3000, 3000, 0.22, 64, 0, 0, 1680, false, 0, 0);
 
     // --- Build Transparent Fresnel Glass/Air Bubble InstancedMesh (256 cap, 1 draw call) ---
     const bubbleGeo = new THREE.SphereGeometry(1.0, 18, 14);
@@ -352,56 +356,92 @@ export class DiegeticGearDisplay {
     rig: DiverRig,
     psi: number,
     maxPsi: number,
-    depthFt: number,
+    physiologySim: PhysiologySim,
     headingRad: number,
-    panic: number,
-    breath: BreathState,
     isPanicKicking = false,
     camera?: THREE.Camera
   ): void {
     this.elapsed += dt;
+    const phys = physiologySim.state;
+    const depthFt = phys.depthFt;
     if (depthFt > this.maxDepthFtRecorded) {
       this.maxDepthFtRecorded = depthFt;
     }
 
     // 1. Update Back-Tank PSI LED Bar
-    this.updatePsiLedBar(psi, maxPsi);
+    this.updatePsiLedBar(psi, maxPsi, physiologySim.inhalationResistance);
 
-    // 2. Redraw 1973 Analog Wrist Console at ~10 Hz
+    // 2. Update Physical Wrist Deco-Violation Warning LED (zero extra scene lights)
+    this.updateWristDecoLed(rig, physiologySim.isDecoViolation);
+
+    // 3. Redraw 1973 Analog Wrist Console at ~10 Hz (DEPTH, PSI, BPM, DECO/NDL, narcosis compass drift)
     this.wristRedrawAccum += dt;
     if (this.wristRedrawAccum >= WRIST_REDRAW_INTERVAL) {
       this.wristRedrawAccum = 0;
-      this.drawAnalogWristConsole(depthFt, psi, maxPsi, headingRad);
+      this.drawAnalogWristConsole(
+        depthFt,
+        psi,
+        maxPsi,
+        headingRad,
+        phys.heartRateBpm,
+        phys.decoCeilingFt,
+        phys.decoRemainingSec,
+        physiologySim.ndlSec,
+        physiologySim.isDecoViolation,
+        phys.narcosis,
+        phys.co2Load
+      );
     }
 
-    // 3. Update & Spawn Exhale-Synced Glass/Air Bubbles
-    this.updateBubbles(dt, rig, panic, breath, isPanicKicking, camera);
+    // 4. Update & Spawn Exhale-Synced Glass/Air Bubbles (scaled by heartRateBpm & panic)
+    const bpmNorm = THREE.MathUtils.clamp((phys.heartRateBpm - 60) / 115, 0, 1);
+    const bubbleStress = Math.max(phys.panic, bpmNorm * 0.9);
+    this.updateBubbles(dt, rig, bubbleStress, physiologySim.breath, isPanicKicking, camera);
   }
 
-  private updatePsiLedBar(psi: number, maxPsi: number): void {
+  private updatePsiLedBar(psi: number, maxPsi: number, inhalationResistance: number): void {
     const ratio = Math.max(0, Math.min(1, psi / maxPsi));
     const litCount = psi <= 0 ? 0 : Math.max(1, Math.ceil(ratio * LED_SEGMENTS));
 
     let pulse = 1.0;
-    if (ratio >= 0.5) {
+    let isCriticalStrobe = false;
+    this.isRedStrobeOn = false;
+
+    if (ratio >= 0.5 && psi >= 500) {
       this.activeLedColor.copy(this.colorCyan);
-    } else if (ratio >= 0.25) {
+    } else if (ratio >= 0.25 && psi >= 500) {
       this.activeLedColor.copy(this.colorAmber);
+      pulse = 1.15;
     } else {
       this.activeLedColor.copy(this.colorRed);
-      // Below 25% pulsing red, accelerating to rapid strobe below 500 PSI
-      if (psi <= 500) {
-        const strobeHz = THREE.MathUtils.lerp(8.5, 4.0, Math.max(0, psi / 500));
-        pulse = Math.sin(this.elapsed * strobeHz * Math.PI * 2) > -0.15 ? 1.35 : 0.1;
+      // Below 25% slow pulsing red; below 500 PSI (inhalation resistance) accelerates to rapid HDR red strobe
+      if (psi < 500 || inhalationResistance > 0) {
+        isCriticalStrobe = true;
+        const strobeHz = THREE.MathUtils.lerp(4.2, 9.2, Math.max(0, Math.min(1, inhalationResistance)));
+        const wave = Math.sin(this.elapsed * strobeHz * Math.PI * 2);
+        const on = wave > -0.20;
+        this.isRedStrobeOn = on;
+        pulse = on ? 6.2 : 0.28;
       } else {
-        pulse = 0.35 + 0.65 * (0.5 + 0.5 * Math.sin(this.elapsed * 2.4 * Math.PI * 2));
+        const wave = 0.5 + 0.5 * Math.sin(this.elapsed * 2.2 * Math.PI * 2);
+        this.isRedStrobeOn = wave > 0.65;
+        pulse = 0.45 + 2.15 * wave;
       }
     }
-    this.activeLedPulse = pulse;
+    this.activeLedPulse = isCriticalStrobe ? (this.isRedStrobeOn ? 1.35 : 0.45) : pulse;
 
     for (let i = 0; i < LED_SEGMENTS; i++) {
       if (i < litCount) {
-        this.tempLedColor.copy(this.activeLedColor).multiplyScalar(pulse);
+        if (isCriticalStrobe && this.isRedStrobeOn) {
+          // Bright HDR emissive red core so low-PSI reserve segments stay vividly legible even under CO2 tunnel vignette
+          this.tempLedColor.setRGB(13.5, 0.56, 0.22);
+        } else {
+          this.tempLedColor.copy(this.activeLedColor).multiplyScalar(pulse);
+        }
+      } else if (isCriticalStrobe && this.isRedStrobeOn) {
+        // Subtle crimson warning flash along depleted strip slots so the entire bar reads as an active red strobe alarm
+        // while keeping the actual remaining reserve segments unmistakably brighter
+        this.tempLedColor.copy(this.colorRedAlarmBg);
       } else {
         this.tempLedColor.copy(this.colorOff);
       }
@@ -409,6 +449,18 @@ export class DiegeticGearDisplay {
     }
     if (this.ledMesh.instanceColor) {
       this.ledMesh.instanceColor.needsUpdate = true;
+    }
+  }
+
+  private updateWristDecoLed(rig: DiverRig, isDecoViolation: boolean): void {
+    if (isDecoViolation) {
+      const on = Math.sin(this.elapsed * 4.5 * Math.PI * 2) > -0.35;
+      this.isWristDecoLedOn = on;
+      const flash = on ? 1.0 : 0.25;
+      rig.wristDecoLedMaterial.color.setRGB(2.4 * flash, 0.05 * flash, 0.03 * flash);
+    } else {
+      this.isWristDecoLedOn = false;
+      rig.wristDecoLedMaterial.color.setHex(0x220808);
     }
   }
 
@@ -655,7 +707,14 @@ export class DiegeticGearDisplay {
     depthFt: number,
     psi: number,
     maxPsi: number,
-    headingRad: number
+    headingRad: number,
+    heartRateBpm: number,
+    decoCeilingFt: number,
+    decoRemainingSec: number,
+    ndlSec: number,
+    isDecoViolation: boolean,
+    narcosis: number,
+    co2Load: number
   ): void {
     const ctx = this.wristCtx;
     const w = 512;
@@ -672,7 +731,6 @@ export class DiegeticGearDisplay {
 
     const screws: [number, number][] = [
       [32, 32],
-      [w - 32, 32],
       [32, h - 32],
       [w - 32, h - 32],
     ];
@@ -690,20 +748,65 @@ export class DiegeticGearDisplay {
       ctx.stroke();
     }
 
-    // Engraved 1973 console legend
+    // Engraved console legend
     ctx.fillStyle = '#62766b';
-    ctx.font = 'bold 14px monospace';
+    ctx.font = 'bold 13px monospace';
     ctx.textAlign = 'center';
-    ctx.fillText('DEPTH / SPG / COMPASS — MK-73', w * 0.5, 36);
+    ctx.textBaseline = 'alphabetic';
+    ctx.fillText('DEPTH / SPG / BIOMETRIC — MK-73', w * 0.47, 36);
+
+    // Top-right recessed red Deco-Violation Warning LED lamp (flashes when shallower than decoCeilingFt)
+    const ledX = 468;
+    const ledY = 36;
+    const ledFlash = isDecoViolation && Math.sin(this.elapsed * 4.5 * Math.PI * 2) > -0.35;
+    ctx.beginPath();
+    ctx.arc(ledX, ledY, 13, 0, Math.PI * 2);
+    ctx.fillStyle = '#242927';
+    ctx.fill();
+    if (ledFlash) {
+      const glow = ctx.createRadialGradient(ledX, ledY, 2, ledX, ledY, 24);
+      glow.addColorStop(0, 'rgba(255, 65, 50, 0.95)');
+      glow.addColorStop(0.5, 'rgba(235, 30, 22, 0.45)');
+      glow.addColorStop(1, 'rgba(220, 20, 15, 0.0)');
+      ctx.fillStyle = glow;
+      ctx.beginPath();
+      ctx.arc(ledX, ledY, 24, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.beginPath();
+    ctx.arc(ledX, ledY, 9, 0, Math.PI * 2);
+    ctx.fillStyle = ledFlash ? '#ff3a2e' : isDecoViolation ? '#7a1612' : '#2a1010';
+    ctx.fill();
+    ctx.strokeStyle = '#424d47';
+    ctx.lineWidth = 2;
+    ctx.stroke();
 
     // 2. Top-Left Dial: Analog Depth Gauge (0 - 400 FT)
-    this.drawDepthDial(ctx, 142, 166, 104, depthFt, this.maxDepthFtRecorded);
+    this.drawDepthDial(ctx, 142, 166, 102, depthFt, this.maxDepthFtRecorded);
 
     // 3. Top-Right Dial: SPG Pressure Gauge (0 - 3000 PSI)
-    this.drawSpgDial(ctx, 370, 166, 104, psi, maxPsi);
+    this.drawSpgDial(ctx, 370, 166, 102, psi, maxPsi);
 
-    // 4. Bottom Center Dial: Oil-Filled Compass
-    this.drawCompassDial(ctx, 256, 382, 98, headingRad);
+    // 4. Bottom-Center Dial: Oil-Filled Compass with narcosis needle drift (+/-35 deg * sin(t*0.4) * narcosis)
+    const narcosisDriftRad = (35 * Math.PI / 180) * Math.sin(this.elapsed * 0.4) * narcosis;
+    this.drawCompassDial(ctx, 256, 384, 84, headingRad, narcosisDriftRad);
+
+    // 5. Bottom-Left Recessed Panel: Heart Rate BPM & CO2 stress strip
+    this.drawBpmPanel(ctx, 26, 308, 126, 152, heartRateBpm, co2Load);
+
+    // 6. Bottom-Right Recessed Panel: Deco Ceiling / NDL
+    this.drawDecoPanel(
+      ctx,
+      360,
+      308,
+      126,
+      152,
+      decoCeilingFt,
+      decoRemainingSec,
+      ndlSec,
+      isDecoViolation,
+      ledFlash
+    );
 
     // Subtle glass scratches / aged wear across dials
     ctx.strokeStyle = 'rgba(200, 220, 210, 0.06)';
@@ -718,6 +821,129 @@ export class DiegeticGearDisplay {
     ctx.stroke();
 
     this.wristTexture.needsUpdate = true;
+  }
+
+  private drawBpmPanel(
+    ctx: CanvasRenderingContext2D,
+    x: number,
+    y: number,
+    w: number,
+    h: number,
+    heartRateBpm: number,
+    co2Load: number
+  ): void {
+    ctx.fillStyle = '#0d1411';
+    ctx.fillRect(x, y, w, h);
+    ctx.strokeStyle = '#334039';
+    ctx.lineWidth = 3;
+    ctx.strokeRect(x, y, w, h);
+
+    const bpm = Math.round(heartRateBpm);
+    const isCritical = bpm >= 145 || co2Load >= 0.65;
+    const isElevated = bpm >= 110 || co2Load >= 0.35;
+    const accent = isCritical ? '#ff5447' : isElevated ? '#f0a838' : '#b7ebc0';
+
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillStyle = '#7ea388';
+    ctx.font = 'bold 13px monospace';
+    ctx.fillText('HEART BPM', x + w * 0.5, y + 22);
+
+    // Pulsing heartbeat indicator dot paced by actual heartRateBpm
+    const beatHz = Math.max(1.0, heartRateBpm / 60.0);
+    const beatPulse = Math.pow(0.5 + 0.5 * Math.sin(this.elapsed * beatHz * Math.PI * 2), 4.0);
+    ctx.beginPath();
+    ctx.arc(x + 22, y + 22, 4.5 + beatPulse * 2.0, 0, Math.PI * 2);
+    ctx.fillStyle = isCritical ? '#ff3a2e' : isElevated ? '#f0a838' : '#40d680';
+    ctx.fill();
+
+    // Large legible BPM value
+    ctx.fillStyle = accent;
+    ctx.font = 'bold 40px monospace';
+    ctx.fillText(String(bpm), x + w * 0.5, y + 66);
+
+    // Rate intensity bar (60..175 BPM)
+    const barX = x + 12;
+    const barW = w - 24;
+    const bpmNorm = THREE.MathUtils.clamp((heartRateBpm - 60) / 115, 0, 1);
+    ctx.fillStyle = '#1b2620';
+    ctx.fillRect(barX, y + 96, barW, 10);
+    ctx.fillStyle = accent;
+    ctx.fillRect(barX, y + 96, Math.max(4, Math.round(barW * bpmNorm)), 10);
+
+    // Hypercapnia CO2 buildup gauge
+    ctx.fillStyle = co2Load >= 0.55 ? '#ff6454' : '#789882';
+    ctx.font = 'bold 12px monospace';
+    ctx.fillText(`CO2 ${Math.round(co2Load * 100)}%`, x + w * 0.5, y + 123);
+
+    ctx.fillStyle = '#1b2620';
+    ctx.fillRect(barX, y + 134, barW, 8);
+    ctx.fillStyle = co2Load >= 0.55 ? '#ff4638' : co2Load >= 0.25 ? '#e69b28' : '#4aa873';
+    ctx.fillRect(barX, y + 134, Math.round(barW * THREE.MathUtils.clamp(co2Load, 0, 1)), 8);
+  }
+
+  private drawDecoPanel(
+    ctx: CanvasRenderingContext2D,
+    x: number,
+    y: number,
+    w: number,
+    h: number,
+    decoCeilingFt: number,
+    decoRemainingSec: number,
+    ndlSec: number,
+    isDecoViolation: boolean,
+    ledFlash: boolean
+  ): void {
+    ctx.fillStyle = isDecoViolation && ledFlash ? '#2b0d0c' : '#0d1411';
+    ctx.fillRect(x, y, w, h);
+    ctx.strokeStyle = isDecoViolation ? (ledFlash ? '#ff3a2e' : '#8a221c') : '#334039';
+    ctx.lineWidth = isDecoViolation ? 4 : 3;
+    ctx.strokeRect(x, y, w, h);
+
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+
+    if (decoCeilingFt > 0.5) {
+      ctx.fillStyle = isDecoViolation ? '#ff594a' : '#f0b044';
+      ctx.font = 'bold 13px monospace';
+      ctx.fillText(isDecoViolation ? 'DECO VIOL!' : 'DECO CEIL', x + w * 0.5, y + 22);
+
+      ctx.fillStyle = isDecoViolation ? '#ff4234' : '#ffd27a';
+      ctx.font = 'bold 34px monospace';
+      ctx.fillText(`${Math.round(decoCeilingFt)}`, x + w * 0.5, y + 60);
+
+      ctx.fillStyle = isDecoViolation ? '#ff8478' : '#b89b62';
+      ctx.font = 'bold 13px monospace';
+      ctx.fillText('FEET STOP', x + w * 0.5, y + 86);
+
+      const mins = Math.floor(decoRemainingSec / 60);
+      const secs = Math.floor(decoRemainingSec % 60);
+      const timeStr = `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+      ctx.fillStyle = isDecoViolation ? '#ff594a' : '#e6c57a';
+      ctx.font = 'bold 20px monospace';
+      ctx.fillText(timeStr, x + w * 0.5, y + 116);
+
+      ctx.fillStyle = isDecoViolation ? '#ff3a2e' : '#859c8b';
+      ctx.font = 'bold 12px monospace';
+      ctx.fillText(isDecoViolation ? 'DESCEND NOW' : 'HOLD STOP', x + w * 0.5, y + 139);
+    } else {
+      ctx.fillStyle = '#7ea388';
+      ctx.font = 'bold 13px monospace';
+      ctx.fillText('NDL LIMIT', x + w * 0.5, y + 22);
+
+      const ndlMin = Math.max(1, Math.min(99, Math.round(ndlSec / 60)));
+      ctx.fillStyle = ndlMin <= 5 ? '#f0a838' : '#c4f2cc';
+      ctx.font = 'bold 36px monospace';
+      ctx.fillText(`${ndlMin}m`, x + w * 0.5, y + 66);
+
+      ctx.fillStyle = '#7ea388';
+      ctx.font = 'bold 13px monospace';
+      ctx.fillText('CEIL 0 FT', x + w * 0.5, y + 106);
+
+      ctx.fillStyle = '#53bd7e';
+      ctx.font = 'bold 14px monospace';
+      ctx.fillText('CLEAR', x + w * 0.5, y + 134);
+    }
   }
 
   private drawDialBezel(
@@ -908,54 +1134,57 @@ export class DiegeticGearDisplay {
     cx: number,
     cy: number,
     r: number,
-    headingRad: number
+    headingRad: number,
+    narcosisDriftRad = 0
   ): void {
     this.drawDialBezel(ctx, cx, cy, r);
+
+    const effectiveHeading = headingRad + narcosisDriftRad;
 
     // Rotating oil-filled compass card
     ctx.save();
     ctx.translate(cx, cy);
-    // yaw = 0 faces North (-Z), positive yaw turns left (West), so card rotates by -headingRad
-    ctx.rotate(-headingRad);
+    // yaw = 0 faces North (-Z), positive yaw turns left (West), so card rotates by -effectiveHeading
+    ctx.rotate(-effectiveHeading);
 
     for (let deg = 0; deg < 360; deg += 15) {
       const ang = (deg - 90) * (Math.PI / 180);
       const isCard = deg % 90 === 0;
       const isMed = deg % 45 === 0;
-      const inner = isCard ? r - 22 : isMed ? r - 16 : r - 11;
+      const inner = isCard ? r - 19 : isMed ? r - 14 : r - 10;
 
       ctx.beginPath();
       ctx.moveTo(Math.cos(ang) * inner, Math.sin(ang) * inner);
       ctx.lineTo(Math.cos(ang) * (r - 5), Math.sin(ang) * (r - 5));
       ctx.strokeStyle = deg === 0 ? '#ff5544' : isCard ? '#d5f5da' : '#65806c';
-      ctx.lineWidth = isCard ? 2.8 : 1.3;
+      ctx.lineWidth = isCard ? 2.6 : 1.2;
       ctx.stroke();
     }
 
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.font = 'bold 22px monospace';
+    ctx.font = 'bold 19px monospace';
     ctx.fillStyle = '#ff5a4a';
-    ctx.fillText('N', 0, -(r - 36));
+    ctx.fillText('N', 0, -(r - 31));
     ctx.fillStyle = '#c4e6c9';
-    ctx.fillText('S', 0, r - 36);
-    ctx.fillText('E', r - 36, 0);
-    ctx.fillText('W', -(r - 36), 0);
+    ctx.fillText('S', 0, r - 31);
+    ctx.fillText('E', r - 31, 0);
+    ctx.fillText('W', -(r - 31), 0);
 
     // North-pointing phosphor compass needle
     ctx.beginPath();
-    ctx.moveTo(0, -r + 50);
-    ctx.lineTo(8, 0);
-    ctx.lineTo(0, r - 52);
-    ctx.lineTo(-8, 0);
+    ctx.moveTo(0, -r + 42);
+    ctx.lineTo(7, 0);
+    ctx.lineTo(0, r - 44);
+    ctx.lineTo(-7, 0);
     ctx.closePath();
     ctx.fillStyle = 'rgba(180, 230, 195, 0.25)';
     ctx.fill();
 
     ctx.beginPath();
-    ctx.moveTo(0, -r + 50);
-    ctx.lineTo(7, 0);
-    ctx.lineTo(-7, 0);
+    ctx.moveTo(0, -r + 42);
+    ctx.lineTo(6, 0);
+    ctx.lineTo(-6, 0);
     ctx.closePath();
     ctx.fillStyle = '#ff5040';
     ctx.fill();
@@ -967,23 +1196,23 @@ export class DiegeticGearDisplay {
     ctx.lineWidth = 3;
     ctx.beginPath();
     ctx.moveTo(cx, cy - r - 2);
-    ctx.lineTo(cx, cy - r + 18);
+    ctx.lineTo(cx, cy - r + 15);
     ctx.stroke();
 
     // Oil bubble highlight ring
     ctx.beginPath();
-    ctx.arc(cx - 24, cy - 26, 7, 0, Math.PI * 2);
+    ctx.arc(cx - 20, cy - 22, 6, 0, Math.PI * 2);
     ctx.strokeStyle = 'rgba(210, 240, 225, 0.22)';
     ctx.lineWidth = 1.5;
     ctx.stroke();
 
-    // Center heading degrees
-    let headingDeg = Math.round((((-headingRad * 180) / Math.PI) % 360 + 360) % 360);
+    // Center heading degrees (reflecting narcosis compass drift)
+    let headingDeg = Math.round((((-effectiveHeading * 180) / Math.PI) % 360 + 360) % 360);
     if (headingDeg === 360) headingDeg = 0;
     ctx.fillStyle = '#9ac2a5';
-    ctx.font = 'bold 14px monospace';
+    ctx.font = 'bold 13px monospace';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.fillText(`${String(headingDeg).padStart(3, '0')}°`, cx, cy + 20);
+    ctx.fillText(`${String(headingDeg).padStart(3, '0')}°`, cx, cy + 18);
   }
 }

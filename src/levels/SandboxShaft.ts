@@ -3,7 +3,12 @@ import * as THREE from 'three';
 export interface SandboxShaftResult {
   group: THREE.Group;
   shaftMesh: THREE.Mesh;
+  siltFloorMesh: THREE.Mesh;
   surfaceMesh: THREE.Mesh;
+  colliderMeshes: THREE.Mesh[];
+  siltTeleportPos: THREE.Vector3;
+  siltTeleportYaw: number;
+  siltTeleportPitch: number;
 }
 
 // Deterministic integer hash -> [0, 1]
@@ -460,7 +465,299 @@ export function buildSandboxShaft(): SandboxShaftResult {
   const group = new THREE.Group();
   group.name = 'SandboxShaftRoot';
   group.add(shaftMesh);
+
+  // Modest sediment-covered karst ledge tucked against the +X wall (~y = -28.2m, z = -3..+11m)
+  // Completely outside initial Explore & VoidDread spawn sightlines so the abyss drop-off stays #000000.
+  const siltFloorMesh = buildSiltLedgeMesh();
+  group.add(siltFloorMesh);
+
   group.add(surfaceMesh);
 
-  return { group, shaftMesh, surfaceMesh };
+  // Ideal hover pose ~1.30m above the silt terrace, facing +Z slightly toward the +X wall
+  // with the camera over the right shoulder (-X, open abyss side) so kicking fins sweep right over mud.
+  const siltTeleportPos = new THREE.Vector3(10.25, -26.82, 0.15);
+  const siltTeleportYaw = Math.PI + 0.15;
+  const siltTeleportPitch = -0.10;
+
+  return {
+    group,
+    shaftMesh,
+    siltFloorMesh,
+    surfaceMesh,
+    colliderMeshes: [shaftMesh, siltFloorMesh],
+    siltTeleportPos,
+    siltTeleportYaw,
+    siltTeleportPitch,
+  };
+}
+
+function createSiltTextures(): {
+  map: THREE.CanvasTexture;
+  normalMap: THREE.CanvasTexture;
+  roughnessMap: THREE.CanvasTexture;
+} {
+  const size = 512;
+  const heights = new Float32Array(size * size);
+
+  const albedoCanvas = document.createElement('canvas');
+  albedoCanvas.width = size;
+  albedoCanvas.height = size;
+  const aCtx = albedoCanvas.getContext('2d')!;
+  const aImg = aCtx.createImageData(size, size);
+
+  const normalCanvas = document.createElement('canvas');
+  normalCanvas.width = size;
+  normalCanvas.height = size;
+  const nCtx = normalCanvas.getContext('2d')!;
+  const nImg = nCtx.createImageData(size, size);
+
+  const roughCanvas = document.createElement('canvas');
+  roughCanvas.width = size;
+  roughCanvas.height = size;
+  const rCtx = roughCanvas.getContext('2d')!;
+  const rImg = rCtx.createImageData(size, size);
+
+  const twoPi = Math.PI * 2;
+  for (let py = 0; py < size; py++) {
+    const v = py / size;
+    const ay = v * twoPi;
+    const cy = Math.cos(ay);
+    const sy = Math.sin(ay);
+    for (let px = 0; px < size; px++) {
+      const u = px / size;
+      const ax = u * twoPi;
+      const cx = Math.cos(ax);
+      const sx = Math.sin(ax);
+
+      // Undulating cave-floor silt current ripples + muddy depressions + granular clay floc & buried pebbles
+      const warp = valueNoise3D(cx * 1.9, cy * 1.9 + sy * 1.3, sx * 1.9) * 0.85;
+      const rippleWave = Math.sin((u * 3.0 + v * 5.0) * twoPi + warp * 2.8);
+      // Asymmetric sand/silt ripple crest (steeper lee face so torchlight carves unmistakable floor relief)
+      const rippleCrest = Math.pow(rippleWave * 0.5 + 0.5, 1.35);
+      const macroMound = valueNoise3D(cx * 2.4 + 4.1, cy * 2.4 - 1.7, sx * 2.4 + sy * 1.8);
+      const mudPit = valueNoise3D(cx * 5.8 - 2.3, cy * 5.8 + sx * 2.1, sx * 5.8 + 3.4);
+      const floc = valueNoise3D(cx * 11.0 + 3.1, cy * 11.0 - sx * 3.4, sx * 11.0 + sy * 3.1);
+      const fineGrain = valueNoise3D(cx * 24.0 - sy * 8.0, cy * 24.0 + sx * 8.0, sx * 24.0);
+      // Occasional small sunken karst pebbles/clods emerging from settled silt
+      const clodRaw = Math.max(0, valueNoise3D(cx * 9.0 + 7.2, cy * 9.0 - 4.5, sx * 9.0 + 1.9) - 0.52) * 2.1;
+      const clod = clodRaw * clodRaw;
+
+      const h = Math.max(
+        0,
+        Math.min(
+          1,
+          0.46 +
+            (rippleCrest - 0.45) * 0.30 +
+            macroMound * 0.16 +
+            mudPit * 0.12 +
+            floc * 0.08 +
+            fineGrain * 0.04 +
+            clod * 0.22
+        )
+      );
+      heights[py * size + px] = h;
+
+      const idx = (py * size + px) * 4;
+      // Rich dark wet cave mud/silt palette: dark humic hollows, muted dusty ochre-brown ripple crests,
+      // darker mineral clods — calibrated so close High-beam torchlight reads as dark wet mud without blowing out
+      const troughAO = 0.40 + h * 0.58;
+      const crestDust = Math.max(0, rippleCrest - 0.55) * 14;
+      const clodDarken = 1.0 - Math.min(0.48, clod * 0.68);
+      aImg.data[idx] = Math.max(0, Math.min(255, Math.round((62 * troughAO + crestDust + floc * 7) * clodDarken)));
+      aImg.data[idx + 1] = Math.max(0, Math.min(255, Math.round((54 * troughAO + crestDust * 0.88 + floc * 5) * clodDarken)));
+      aImg.data[idx + 2] = Math.max(0, Math.min(255, Math.round((41 * troughAO + crestDust * 0.70 + floc * 3) * clodDarken)));
+      aImg.data[idx + 3] = 255;
+
+      // Matte fine powdery silt (0.91..0.98), slightly less rough on damp embedded pebbles (0.80)
+      const roughVal = Math.max(0.78, Math.min(0.98, 0.96 - clod * 0.16 - (1.0 - h) * 0.04));
+      const rByte = Math.round(roughVal * 255);
+      rImg.data[idx] = rByte;
+      rImg.data[idx + 1] = rByte;
+      rImg.data[idx + 2] = rByte;
+      rImg.data[idx + 3] = 255;
+    }
+  }
+
+  const strength = 3.8;
+  for (let py = 0; py < size; py++) {
+    const ym1 = (py - 1 + size) % size;
+    const yp1 = (py + 1) % size;
+    for (let px = 0; px < size; px++) {
+      const xm1 = (px - 1 + size) % size;
+      const xp1 = (px + 1) % size;
+
+      const tl = heights[ym1 * size + xm1]!;
+      const t = heights[ym1 * size + px]!;
+      const tr = heights[ym1 * size + xp1]!;
+      const l = heights[py * size + xm1]!;
+      const r = heights[py * size + xp1]!;
+      const bl = heights[yp1 * size + xm1]!;
+      const b = heights[yp1 * size + px]!;
+      const br = heights[yp1 * size + xp1]!;
+
+      const dx = (tr + 2 * r + br - (tl + 2 * l + bl)) * strength;
+      const dy = (bl + 2 * b + br - (tl + 2 * t + tr)) * strength;
+      const dz = 1.0;
+      const invLen = 1.0 / Math.hypot(dx, dy, dz);
+
+      const idx = (py * size + px) * 4;
+      nImg.data[idx] = Math.round((-dx * invLen * 0.5 + 0.5) * 255);
+      nImg.data[idx + 1] = Math.round((-dy * invLen * 0.5 + 0.5) * 255);
+      nImg.data[idx + 2] = Math.round((dz * invLen * 0.5 + 0.5) * 255);
+      nImg.data[idx + 3] = 255;
+    }
+  }
+
+  aCtx.putImageData(aImg, 0, 0);
+  nCtx.putImageData(nImg, 0, 0);
+  rCtx.putImageData(rImg, 0, 0);
+
+  const map = new THREE.CanvasTexture(albedoCanvas);
+  map.wrapS = THREE.RepeatWrapping;
+  map.wrapT = THREE.RepeatWrapping;
+  map.repeat.set(5, 7);
+  map.colorSpace = THREE.SRGBColorSpace;
+  map.anisotropy = 4;
+
+  const normalMap = new THREE.CanvasTexture(normalCanvas);
+  normalMap.wrapS = THREE.RepeatWrapping;
+  normalMap.wrapT = THREE.RepeatWrapping;
+  normalMap.repeat.set(5, 7);
+  normalMap.anisotropy = 4;
+
+  const roughnessMap = new THREE.CanvasTexture(roughCanvas);
+  roughnessMap.wrapS = THREE.RepeatWrapping;
+  roughnessMap.wrapT = THREE.RepeatWrapping;
+  roughnessMap.repeat.set(5, 7);
+  roughnessMap.anisotropy = 4;
+
+  return { map, normalMap, roughnessMap };
+}
+
+/**
+ * Sculpted sediment-draped karst shelf embedded cleanly into the +X shaft wall around y = -28.2m.
+ * Top surface is thick powdery silt (roughness ~0.95) with organic mud dunes, current ripples,
+ * and dark buried karst rock ribs; outer edge drops sharply into the #000000 chasm.
+ */
+function buildSiltLedgeMesh(): THREE.Mesh {
+  const segX = 48;
+  const segZ = 56;
+  const minX = 6.8;
+  const maxX = 18.8; // Extends deep behind the +X shaft wall so there is never an open seam
+  const minZ = -4.2;
+  const maxZ = 12.2;
+  const baseTopY = -28.2;
+
+  const cols = segX + 1;
+  const rows = segZ + 1;
+  const vertCount = cols * rows;
+
+  const positions = new Float32Array(vertCount * 3);
+  const colors = new Float32Array(vertCount * 3);
+  const uvs = new Float32Array(vertCount * 2);
+
+  const siltLight = new THREE.Color(0x3a3227);
+  const siltDark = new THREE.Color(0x13100c);
+  const rockRib = new THREE.Color(0x151614);
+  const edgeRock = new THREE.Color(0x0d0e0d);
+  const tmpCol = new THREE.Color();
+
+  for (let rz = 0; rz < rows; rz++) {
+    const v = rz / segZ; // 0..1 along Z
+    const z = lerp(minZ, maxZ, v);
+    const zNorm = (v - 0.5) * 2.0; // -1..1
+
+    // Organic curved drop-off lip along Z (bulges out farthest near z = +4, tucks back into wall at ends)
+    const zCurve = Math.max(0, 1.0 - zNorm * zNorm);
+    const lipWave = valueNoise3D(z * 0.24, 1.7, 3.1) * 0.85;
+    const lipX = lerp(14.5, minX + 0.6, Math.pow(zCurve, 0.55)) + lipWave * zCurve;
+
+    for (let cx = 0; cx < cols; cx++) {
+      const u = cx / segX; // 0 = outer chasm lip, 1 = anchored deep in +X wall
+      const x = lerp(lipX, maxX, u);
+
+      // Smooth undulating silt floor across the terrace, rolling sharply downward at the outer lip (u -> 0)
+      // and at the Z ends (|zNorm| -> 1) to form a natural rock-and-silt shelf with zero sharp floating plane edge
+      const lipDrop = u < 0.16 ? Math.pow((0.16 - u) / 0.16, 1.8) * 3.6 : 0;
+      const endMargin = Math.max(0, Math.abs(zNorm) - 0.78) / 0.22;
+      const endDrop = endMargin * endMargin * 3.2;
+
+      // Macro mud banks, transverse sediment ripples, and low half-buried limestone cobble ribs
+      const dune =
+        fbm3D(x * 0.30 + 4.2, -28.0 * 0.1, z * 0.26 - 1.9, 3) * 0.42 +
+        Math.sin(z * 1.45 + x * 0.55 + valueNoise3D(x * 0.45, 0.7, z * 0.45) * 1.6) * 0.11 +
+        valueNoise3D(x * 0.95, 2.3, z * 0.95) * 0.10;
+      const rockBumpRaw = Math.max(0, valueNoise3D(x * 0.58 - 2.1, 3.4, z * 0.52 + 1.2) - 0.32) / 0.68;
+      const rockBump = rockBumpRaw * rockBumpRaw * 0.38;
+
+      // Slight gentle bank rising up toward the limestone wall
+      const wallBank = Math.pow(Math.max(0, u - 0.45) / 0.55, 1.6) * 0.78;
+      const y = baseTopY + dune + rockBump + wallBank - lipDrop - endDrop;
+
+      const idx = rz * cols + cx;
+      const p3 = idx * 3;
+      positions[p3] = x;
+      positions[p3 + 1] = y;
+      positions[p3 + 2] = z;
+
+      uvs[idx * 2] = (x - minX) / (maxX - minX);
+      uvs[idx * 2 + 1] = (z - minZ) / (maxZ - minZ);
+
+      // Powdery ochre-grey silt across banks, darker damp mud in hollows, dark stone on protruding ribs & lip
+      const flatMask = Math.max(0, Math.min(1, (u - 0.06) / 0.18)) * (1.0 - endMargin * 0.8);
+      const siltVar = Math.max(0, Math.min(1, 0.48 + dune * 1.05));
+      tmpCol.copy(siltDark).lerp(siltLight, siltVar);
+      tmpCol.lerp(rockRib, Math.min(0.75, rockBumpRaw * 0.9));
+      tmpCol.lerp(edgeRock, 1.0 - flatMask);
+      colors[p3] = tmpCol.r;
+      colors[p3 + 1] = tmpCol.g;
+      colors[p3 + 2] = tmpCol.b;
+    }
+  }
+
+  const triCount = segX * segZ * 2;
+  const indices = new Uint32Array(triCount * 3);
+  let ptr = 0;
+  for (let rz = 0; rz < segZ; rz++) {
+    for (let cx = 0; cx < segX; cx++) {
+      const a = rz * cols + cx;
+      const b = (rz + 1) * cols + cx;
+      const c = rz * cols + (cx + 1);
+      const d = (rz + 1) * cols + (cx + 1);
+      // Upward-facing (+Y) winding
+      indices[ptr++] = a;
+      indices[ptr++] = b;
+      indices[ptr++] = c;
+      indices[ptr++] = b;
+      indices[ptr++] = d;
+      indices[ptr++] = c;
+    }
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+  geo.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
+  geo.setIndex(new THREE.BufferAttribute(indices, 1));
+  geo.computeVertexNormals();
+
+  const { map, normalMap, roughnessMap } = createSiltTextures();
+  const mat = new THREE.MeshStandardMaterial({
+    color: 0xffffff,
+    vertexColors: true,
+    map,
+    normalMap,
+    normalScale: new THREE.Vector2(1.45, 1.45),
+    roughnessMap,
+    roughness: 1.0, // roughnessMap modulates into matte cave mud 0.80..0.98
+    metalness: 0.0,
+    side: THREE.FrontSide,
+  });
+
+  const mesh = new THREE.Mesh(geo, mat);
+  mesh.name = 'SandboxSiltFloorLedge';
+  mesh.userData.siltFloor = true;
+  mesh.receiveShadow = true;
+  mesh.castShadow = false;
+  return mesh;
 }

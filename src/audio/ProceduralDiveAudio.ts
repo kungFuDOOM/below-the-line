@@ -1,4 +1,4 @@
-import type { BreathState } from '../core/DiveController';
+import type { PhysiologySim } from '../core/PhysiologySim';
 
 export class ProceduralDiveAudio {
   private ctx: AudioContext | null = null;
@@ -6,8 +6,11 @@ export class ProceduralDiveAudio {
 
   // Master graph
   private compressor: DynamicsCompressorNode | null = null;
+  private masterGain: GainNode | null = null;
+  // Narcosis muffling lowpass applied to external dive sounds (breathing, bubbles, tank clinks)
+  private narcosisFilter: BiquadFilterNode | null = null;
 
-  // Regulator inhale hiss (white noise -> bandpass 2200Hz Q1.8) + low-PSI wheeze
+  // Regulator inhale hiss (white noise -> bandpass 2200Hz Q1.8) + low-PSI wheeze (900Hz Q12)
   private inhaleGain: GainNode | null = null;
   private wheezeGain: GainNode | null = null;
 
@@ -18,6 +21,18 @@ export class ProceduralDiveAudio {
   // Void-dread sub-bass (36Hz + 38.5Hz -> lowpass 80Hz -> gain 0..0.45)
   private voidGain: GainNode | null = null;
 
+  // Hypercapnia heavy chest-thump (paced by heartRateBpm, scaled by co2Load)
+  private chestOsc: OscillatorNode | null = null;
+  private chestGain: GainNode | null = null;
+  private beatPhase = 0;
+
+  // OxTox harsh metallic tinnitus ear-ringing (detuned high-freq oscillators)
+  private oxToxGain: GainNode | null = null;
+
+  // Deco-violation wrist computer piezo beep
+  private decoBeepGain: GainNode | null = null;
+  private decoBeepPhase = 0;
+
   public unlock(): void {
     if (this.unlocked && this.ctx) {
       if (this.ctx.state === 'suspended') {
@@ -26,13 +41,15 @@ export class ProceduralDiveAudio {
       return;
     }
 
-    const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+    const AudioCtx =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
     if (!AudioCtx) return;
 
     const ctx = new AudioCtx();
     this.ctx = ctx;
 
-    // Master limiter / dynamics compressor (no music, no stings)
+    // Master limiter / dynamics compressor (no music, no orchestral stings)
     const compressor = ctx.createDynamicsCompressor();
     compressor.threshold.value = -10;
     compressor.knee.value = 12;
@@ -47,6 +64,15 @@ export class ProceduralDiveAudio {
     masterGain.connect(ctx.destination);
 
     this.compressor = compressor;
+    this.masterGain = masterGain;
+
+    // Narcosis muffling bus (transparent 18kHz at narcosis=0 -> dreamy 420Hz lowpass at narcosis=1)
+    const narcosisFilter = ctx.createBiquadFilter();
+    narcosisFilter.type = 'lowpass';
+    narcosisFilter.frequency.value = 18000;
+    narcosisFilter.Q.value = 0.8;
+    narcosisFilter.connect(compressor);
+    this.narcosisFilter = narcosisFilter;
 
     // --- 1. Regulator Inhale Hiss ---
     const whiteBuffer = this.createWhiteNoiseBuffer(ctx, 3.0);
@@ -64,9 +90,9 @@ export class ProceduralDiveAudio {
 
     whiteSource.connect(inhaleBp);
     inhaleBp.connect(inhaleGain);
-    inhaleGain.connect(compressor);
+    inhaleGain.connect(narcosisFilter);
 
-    // Subtle low-PSI choked inhalation wheeze (<500 PSI, 900Hz Q12)
+    // Choked inhalation resistance wheeze below 500 PSI (900Hz, Q=12 per SPEC)
     const wheezeBp = ctx.createBiquadFilter();
     wheezeBp.type = 'bandpass';
     wheezeBp.frequency.value = 900;
@@ -77,7 +103,7 @@ export class ProceduralDiveAudio {
 
     whiteSource.connect(wheezeBp);
     wheezeBp.connect(wheezeGain);
-    wheezeGain.connect(compressor);
+    wheezeGain.connect(narcosisFilter);
 
     whiteSource.start();
     this.inhaleGain = inhaleGain;
@@ -91,17 +117,15 @@ export class ProceduralDiveAudio {
 
     const exhaleBp = ctx.createBiquadFilter();
     exhaleBp.type = 'bandpass';
-    exhaleBp.frequency.value = 525; // centered in 350..700 Hz
+    exhaleBp.frequency.value = 525;
     exhaleBp.Q.value = 1.45;
 
-    // Amplitude flutter stage modulated by LFOs so bubbles chug organically
     const bubbleModGain = ctx.createGain();
     bubbleModGain.gain.value = 0.65;
 
     const exhaleGain = ctx.createGain();
     exhaleGain.gain.value = 0.0001;
 
-    // 4 randomized LFOs in 8..18 Hz range modulating filter cutoff & burst amplitude
     const lfoFreqs = [8.4, 11.7, 14.3, 17.6];
     const freqDepths = [65, 52, 40, 32];
     const ampDepths = [0.16, 0.14, 0.11, 0.09];
@@ -127,7 +151,7 @@ export class ProceduralDiveAudio {
     pinkSource.connect(exhaleBp);
     exhaleBp.connect(bubbleModGain);
     bubbleModGain.connect(exhaleGain);
-    exhaleGain.connect(compressor);
+    exhaleGain.connect(narcosisFilter);
     pinkSource.start();
 
     this.exhaleFilter = exhaleBp;
@@ -159,6 +183,71 @@ export class ProceduralDiveAudio {
     subOscB.start();
     this.voidGain = voidGain;
 
+    // --- 4. Hypercapnia Heavy Chest-Thump (always-running low sine envelope, zero per-beat GC) ---
+    const chestOsc = ctx.createOscillator();
+    chestOsc.type = 'sine';
+    chestOsc.frequency.value = 46.0;
+
+    const chestLp = ctx.createBiquadFilter();
+    chestLp.type = 'lowpass';
+    chestLp.frequency.value = 105;
+    chestLp.Q.value = 1.2;
+
+    const chestGain = ctx.createGain();
+    chestGain.gain.value = 0.0;
+
+    chestOsc.connect(chestLp);
+    chestLp.connect(chestGain);
+    chestGain.connect(compressor);
+    chestOsc.start();
+
+    this.chestOsc = chestOsc;
+    this.chestGain = chestGain;
+
+    // --- 5. OxTox Harsh Metallic Ear-Ringing (detuned 4180 Hz + 4215 Hz tinnitus pair) ---
+    const oxOscA = ctx.createOscillator();
+    oxOscA.type = 'sine';
+    oxOscA.frequency.value = 4180;
+
+    const oxOscB = ctx.createOscillator();
+    oxOscB.type = 'triangle';
+    oxOscB.frequency.value = 4215;
+
+    const oxBp = ctx.createBiquadFilter();
+    oxBp.type = 'bandpass';
+    oxBp.frequency.value = 4200;
+    oxBp.Q.value = 4.2;
+
+    const oxToxGain = ctx.createGain();
+    oxToxGain.gain.value = 0.0;
+
+    oxOscA.connect(oxBp);
+    oxOscB.connect(oxBp);
+    oxBp.connect(oxToxGain);
+    oxToxGain.connect(compressor);
+    oxOscA.start();
+    oxOscB.start();
+    this.oxToxGain = oxToxGain;
+
+    // --- 6. Deco-Violation Wrist Computer Audible Warning Beep ---
+    const decoOsc = ctx.createOscillator();
+    decoOsc.type = 'square';
+    decoOsc.frequency.value = 2850;
+
+    const decoBp = ctx.createBiquadFilter();
+    decoBp.type = 'bandpass';
+    decoBp.frequency.value = 2850;
+    decoBp.Q.value = 6.0;
+
+    const decoBeepGain = ctx.createGain();
+    decoBeepGain.gain.value = 0.0;
+
+    decoOsc.connect(decoBp);
+    decoBp.connect(decoBeepGain);
+    decoBeepGain.connect(narcosisFilter);
+    decoOsc.start();
+    this.decoBeepGain = decoBeepGain;
+
     this.unlocked = true;
     if (ctx.state === 'suspended') {
       void ctx.resume();
@@ -166,42 +255,104 @@ export class ProceduralDiveAudio {
   }
 
   public update(
-    breath: BreathState,
-    panic: number,
+    dt: number,
+    physiologySim: PhysiologySim,
     psi: number,
     voidDreadWeight: number
   ): void {
     if (!this.unlocked || !this.ctx || this.ctx.state !== 'running') return;
 
     const now = this.ctx.currentTime;
+    const phys = physiologySim.state;
+    const breath = physiologySim.breath;
+    const panic = phys.panic;
+    const co2 = phys.co2Load;
+    const narcosis = phys.narcosis;
+    const oxTox = phys.oxToxLoad;
+    const blackout = physiologySim.blackoutFactor;
 
-    // 1. Regulator inhale hiss paced by breath cycle (derived from heartRateBpm)
+    // 0. Blackout fade to silent black as blackoutFactor -> 1.0
+    if (this.masterGain) {
+      const silenceFade = blackout > 0.80 ? Math.max(0, 1.0 - (blackout - 0.80) / 0.20) : 1.0;
+      this.masterGain.gain.setTargetAtTime(0.85 * silenceFade, now, 0.12);
+    }
+
+    // 1. Narcosis muffling lowpass (18000 Hz -> 420 Hz)
+    if (this.narcosisFilter) {
+      const cutoff = 18000 * Math.pow(420 / 18000, Math.max(0, Math.min(1, narcosis)));
+      this.narcosisFilter.frequency.setTargetAtTime(cutoff, now, 0.12);
+    }
+
+    // 2. Regulator inhale hiss paced by breath cycle (derived from heartRateBpm)
     if (this.inhaleGain) {
       const targetInhale =
-        psi > 0 ? breath.inhaleIntensity * (0.14 + panic * 0.14) : 0;
+        psi > 0 && phys.alive ? breath.inhaleIntensity * (0.14 + panic * 0.14) : 0;
       this.inhaleGain.gain.setTargetAtTime(targetInhale, now, 0.045);
     }
 
-    // Choked resistance wheeze below 500 PSI
+    // 3. Choked inhalation resistance wheeze below 500 PSI (900 Hz Q=12)
     if (this.wheezeGain) {
-      const lowPsiFactor = psi > 0 && psi < 500 ? (500 - psi) / 500 : 0;
-      const targetWheeze = breath.inhaleIntensity * lowPsiFactor * 0.16;
-      this.wheezeGain.gain.setTargetAtTime(targetWheeze, now, 0.05);
+      const lowPsiFactor = physiologySim.inhalationResistance;
+      const targetWheeze =
+        psi > 0 && phys.alive ? breath.inhaleIntensity * lowPsiFactor * 0.22 : 0;
+      this.wheezeGain.gain.setTargetAtTime(targetWheeze, now, 0.045);
     }
 
-    // 2. Exhale bubble roar (350-700 Hz bandpass + 4 LFOs)
+    // 4. Exhale bubble roar (350-700 Hz bandpass + 4 LFOs)
     if (this.exhaleGain && this.exhaleFilter) {
       const targetExhale =
-        psi > 0 ? breath.exhaleIntensity * (0.24 + panic * 0.28) : 0;
+        psi > 0 && phys.alive ? breath.exhaleIntensity * (0.24 + panic * 0.28) : 0;
       this.exhaleGain.gain.setTargetAtTime(targetExhale, now, 0.055);
-      // Slight shift upward in bubble agitation pitch during panic
       this.exhaleFilter.frequency.setTargetAtTime(480 + panic * 150, now, 0.12);
     }
 
-    // 3. Void-dread sub-bass swells smoothly 0 -> 0.45
+    // 5. Void-dread sub-bass swells smoothly 0 -> 0.45
     if (this.voidGain) {
       const targetVoid = Math.max(0, Math.min(1, voidDreadWeight)) * 0.45;
       this.voidGain.gain.setTargetAtTime(targetVoid, now, 0.35);
+    }
+
+    // 6. Hypercapnia heavy chest-thump (lub-dub paced by heartRateBpm when co2Load > 0.2)
+    if (this.chestGain && this.chestOsc) {
+      const thumpLevel = co2 > 0.2 ? Math.min(1, (co2 - 0.2) / 0.72) : 0;
+      if (thumpLevel > 0.005 && phys.alive) {
+        const beatHz = Math.max(1.0, phys.heartRateBpm / 60.0);
+        this.beatPhase = (this.beatPhase + dt * beatHz) % 1.0;
+        // Double lub-dub chest thump peaks at phase 0.0..0.14 and 0.22..0.34
+        let env = 0;
+        let freq = 44;
+        if (this.beatPhase < 0.14) {
+          env = Math.sin((this.beatPhase / 0.14) * Math.PI);
+          freq = 52 - (this.beatPhase / 0.14) * 14;
+        } else if (this.beatPhase >= 0.22 && this.beatPhase < 0.34) {
+          env = Math.sin(((this.beatPhase - 0.22) / 0.12) * Math.PI) * 0.68;
+          freq = 46 - ((this.beatPhase - 0.22) / 0.12) * 12;
+        }
+        this.chestOsc.frequency.setTargetAtTime(freq, now, 0.015);
+        this.chestGain.gain.setTargetAtTime(env * thumpLevel * 0.44, now, 0.012);
+      } else {
+        this.chestGain.gain.setTargetAtTime(0, now, 0.06);
+      }
+    }
+
+    // 7. OxTox harsh metallic ear-ringing (tinnitus)
+    if (this.oxToxGain) {
+      const ringLevel = oxTox > 0.05 ? Math.pow((oxTox - 0.05) / 0.95, 1.35) * 0.13 : 0;
+      this.oxToxGain.gain.setTargetAtTime(ringLevel, now, 0.08);
+    }
+
+    // 8. Deco violation wrist computer double-beep
+    if (this.decoBeepGain) {
+      if (physiologySim.isDecoViolation && phys.alive) {
+        this.decoBeepPhase = (this.decoBeepPhase + dt) % 1.0;
+        const beepOn =
+          (this.decoBeepPhase < 0.075) ||
+          (this.decoBeepPhase >= 0.14 && this.decoBeepPhase < 0.215);
+        this.decoBeepGain.gain.setTargetAtTime(beepOn ? 0.065 : 0.0, now, 0.006);
+      } else {
+        this.decoBeepPhase = 0;
+        this.decoBeepGain.gain.setTargetAtTime(0.0, now, 0.02);
+      }
     }
   }
 
@@ -209,7 +360,8 @@ export class ProceduralDiveAudio {
    * Metallic FM ping (1180 Hz + 2940 Hz, 0.18s decay) on cave BVH wall contact.
    */
   public triggerTankClink(intensity = 0.6): void {
-    if (!this.unlocked || !this.ctx || !this.compressor || this.ctx.state !== 'running') {
+    const dest = this.narcosisFilter ?? this.compressor;
+    if (!this.unlocked || !this.ctx || !dest || this.ctx.state !== 'running') {
       return;
     }
 
@@ -217,7 +369,6 @@ export class ProceduralDiveAudio {
     const now = ctx.currentTime;
     const amp = Math.max(0.08, Math.min(0.55, intensity * 0.42));
 
-    // Carrier (1180 Hz) frequency-modulated by 2940 Hz overtone for hollow steel tank ring
     const carrier = ctx.createOscillator();
     carrier.type = 'sine';
     carrier.frequency.setValueAtTime(1180, now);
@@ -230,7 +381,6 @@ export class ProceduralDiveAudio {
     modGain.gain.setValueAtTime(920 * amp, now);
     modGain.gain.exponentialRampToValueAtTime(12, now + 0.18);
 
-    // Direct 2940 Hz metallic ping harmonic
     const overtoneGain = ctx.createGain();
     overtoneGain.gain.setValueAtTime(amp * 0.38, now);
     overtoneGain.gain.exponentialRampToValueAtTime(0.0005, now + 0.14);
@@ -245,8 +395,8 @@ export class ProceduralDiveAudio {
 
     carrier.connect(env);
     mod.connect(overtoneGain);
-    overtoneGain.connect(this.compressor);
-    env.connect(this.compressor);
+    overtoneGain.connect(dest);
+    env.connect(dest);
 
     carrier.start(now);
     mod.start(now);
@@ -269,7 +419,6 @@ export class ProceduralDiveAudio {
     const buffer = ctx.createBuffer(1, length, ctx.sampleRate);
     const data = buffer.getChannelData(0);
 
-    // Paul Kellet pinking filter approximation
     let b0 = 0;
     let b1 = 0;
     let b2 = 0;
@@ -298,5 +447,7 @@ export class ProceduralDiveAudio {
     }
     this.unlocked = false;
     this.compressor = null;
+    this.masterGain = null;
+    this.narcosisFilter = null;
   }
 }

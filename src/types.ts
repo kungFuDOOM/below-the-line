@@ -46,6 +46,31 @@ export interface LevelConfig {
   wristDisplayStyle: 'analog1973' | 'lcd';
 }
 
+export interface BreathState {
+  phase: number;            // 0..1 within current cycle
+  cycleDurationSec: number;
+  isInhaling: boolean;
+  isExhaling: boolean;
+  inhaleIntensity: number;  // 0..1 smooth envelope
+  exhaleIntensity: number;  // 0..1 smooth envelope
+  swell: number;            // 0..1 chest/BCD lung volume
+}
+
+export interface PhysiologyOverrides {
+  panic?: number;
+  co2Load?: number;
+  narcosis?: number;
+  oxToxLoad?: number;
+  hpns?: number;
+  decoCeilingFt?: number;
+  decoRemainingSec?: number;
+  dcsDamage?: number;
+  heartRateBpm?: number;
+  painPulse?: number;
+  blackout?: number;
+  alive?: boolean;
+}
+
 export interface BtlDebugState {
   position: { x: number; y: number; z: number };
   cameraMode: CameraMode;
@@ -57,4 +82,28 @@ export interface BtlDebugState {
   heartRateBpm: number;
   torchMode: TorchMode;
   drawCalls?: number;
+  co2Load: number;
+  narcosis: number;
+  oxToxLoad: number;
+  hpns: number;
+  decoCeilingFt: number;
+  decoRemainingSec: number;
+  dcsDamage: number;
+  siltCount: number;
+  alive: boolean;
+}
+
+export interface BtlDebugApi {
+  setPsi(psi: number): void;
+  setPhysiology(overrides: PhysiologyOverrides, durationSec?: number): void;
+  spawnSiltAtDiver(count?: number): void;
+  teleportToSiltFloor(): void;
+  setTorchMode(mode: TorchMode): void;
+  clearOverrides(): void;
+  setCameraAngles?(yaw: number, pitch: number): void;
+  setWristZoom?(active: boolean): void;
+  setPaused?(paused: boolean): void;
+  isRedStrobeOn?(): boolean;
+  isWristDecoLedOn?(): boolean;
+  getBubbleCount?(): number;
 }

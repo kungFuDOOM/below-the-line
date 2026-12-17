@@ -237,11 +237,18 @@ export class AbyssSceneRig {
   public torchMode: TorchMode = 'high';
   private lastPrimaryMode: 'high' | 'low' | 'off' = 'high';
 
+  // Read-only torch cone telemetry exported to SiltSystem (zero allocations)
+  public readonly activeTorchPos = new THREE.Vector3();
+  public readonly activeTorchDir = new THREE.Vector3(0, 0, -1);
+  public activeTorchCosAngle = Math.cos(BEAM_ANGLE);
+  public activeSiltTorchIntensity = 1.0;
+
   // Base intensities stored per torch mode so WristZoom can smoothly dim surroundings
   private baseTorchIntensity = 840;
   private baseConeIntensity = 0.18;
   private baseSnowIntensity = 1.65;
   private baseTorchSpill = 1.0;
+  private baseSiltIntensity = 1.0;
 
   // Reusable scratch objects
   private readonly lightWorldPos = new THREE.Vector3();
@@ -392,11 +399,13 @@ export class AbyssSceneRig {
         this.baseConeIntensity = 0.18;
         this.baseSnowIntensity = 1.95;
         this.baseTorchSpill = 1.0;
+        this.baseSiltIntensity = 1.0;
+        this.activeTorchCosAngle = Math.cos(BEAM_ANGLE);
 
         this.torchLight.intensity = this.baseTorchIntensity;
         this.torchLight.distance = 48;
         this.torchLight.angle = BEAM_ANGLE;
-        this.torchLight.penumbra = 0.62;
+        this.torchLight.penumbra = 0.78;
         this.backupLight.intensity = 0;
 
         this.torchConeUniforms.uIntensity.value = this.baseConeIntensity;
@@ -411,16 +420,19 @@ export class AbyssSceneRig {
         this.snowUniforms.uTorchRange.value = 34.0;
         break;
 
-      case 'low':
-        this.baseTorchIntensity = 480;
-        this.baseConeIntensity = 0.08;
-        this.baseSnowIntensity = 0.78;
-        this.baseTorchSpill = 0.38;
+      case 'low': {
+        const lowAngle = BEAM_ANGLE * 0.84;
+        this.baseTorchIntensity = 360;
+        this.baseConeIntensity = 0.055;
+        this.baseSnowIntensity = 0.60;
+        this.baseTorchSpill = 0.32;
+        this.baseSiltIntensity = 0.42;
+        this.activeTorchCosAngle = Math.cos(lowAngle);
 
         this.torchLight.intensity = this.baseTorchIntensity;
         this.torchLight.distance = 26;
-        this.torchLight.angle = BEAM_ANGLE + 0.02;
-        this.torchLight.penumbra = 0.60;
+        this.torchLight.angle = lowAngle;
+        this.torchLight.penumbra = 0.90;
         this.backupLight.intensity = 0;
 
         this.torchConeUniforms.uIntensity.value = this.baseConeIntensity;
@@ -429,17 +441,20 @@ export class AbyssSceneRig {
         this.rig.torchLensMaterial.emissiveIntensity = 1.25;
         this.rig.backupLensMaterial.emissiveIntensity = 0.10;
 
-        this.snowUniforms.uTorchCosOuter.value = Math.cos(BEAM_ANGLE + 0.02);
-        this.snowUniforms.uTorchCosInner.value = Math.cos(BEAM_ANGLE * 0.52);
+        this.snowUniforms.uTorchCosOuter.value = Math.cos(lowAngle);
+        this.snowUniforms.uTorchCosInner.value = Math.cos(lowAngle * 0.48);
         this.snowUniforms.uTorchIntensity.value = this.baseSnowIntensity;
         this.snowUniforms.uTorchRange.value = 22.0;
         break;
+      }
 
       case 'off':
         this.baseTorchIntensity = 0;
         this.baseConeIntensity = 0;
         this.baseSnowIntensity = 0;
         this.baseTorchSpill = 0;
+        this.baseSiltIntensity = 0.0;
+        this.activeTorchCosAngle = Math.cos(BEAM_ANGLE);
 
         this.torchLight.intensity = 0;
         this.backupLight.intensity = 0;
@@ -458,6 +473,8 @@ export class AbyssSceneRig {
         this.baseConeIntensity = 0;
         this.baseSnowIntensity = 0.55;
         this.baseTorchSpill = 0.16;
+        this.baseSiltIntensity = 0.14;
+        this.activeTorchCosAngle = Math.cos(0.52);
 
         this.torchLight.intensity = 0;
         this.backupLight.intensity = 38;
@@ -502,7 +519,10 @@ export class AbyssSceneRig {
     wristBlend = 0
   ): void {
     // Subtly tint the personal rim light toward the back-tank PSI LED bar
-    this.rimLight.color.copy(this.baseRimColor).lerp(ledColor, 0.34);
+    // (on critical low-PSI red strobe, cast a stronger crimson warning glint across the twin tanks)
+    const isRedAlarm = ledColor.r > 0.65 && ledColor.g < 0.25;
+    const tintMix = isRedAlarm ? THREE.MathUtils.lerp(0.36, 0.74, THREE.MathUtils.clamp((ledPulse - 0.5) / 1.5, 0, 1)) : 0.34;
+    this.rimLight.color.copy(this.baseRimColor).lerp(ledColor, tintMix);
     this.rimLight.intensity = 0.35 * THREE.MathUtils.clamp(ledPulse, 0.45, 1.15);
 
     // During WristZoom, dim (not black out) the surrounding torch & snow while boosting wrist console spill
@@ -533,5 +553,9 @@ export class AbyssSceneRig {
 
     this.snowUniforms.uTorchPos.value.copy(this.lightWorldPos);
     this.snowUniforms.uTorchDir.value.copy(this.lightWorldDir);
+
+    this.activeTorchPos.copy(this.lightWorldPos);
+    this.activeTorchDir.copy(this.lightWorldDir);
+    this.activeSiltTorchIntensity = this.baseSiltIntensity * surroundDim;
   }
 }

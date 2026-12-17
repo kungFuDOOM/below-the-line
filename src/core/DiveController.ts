@@ -1,6 +1,9 @@
 import * as THREE from 'three';
-import type { DiverPhysiology, TankState } from '../types';
+import type { BreathState, DiverPhysiology, TankState } from '../types';
 import type { CaveCollider } from './CaveCollider';
+import { PhysiologySim, type PhysiologyStepInput } from './PhysiologySim';
+
+export type { BreathState };
 
 const METERS_TO_FEET = 3.28084;
 const NEUTRAL_VOL = 1.0;
@@ -10,18 +13,7 @@ const FROG_THRUST = 3.1;
 const PANIC_THRUST = 5.3;
 const STRAFE_MULT = 0.72;
 const BACK_MULT = 0.65;
-const RMV_BASE_PSI_PER_SEC = 0.62;
 const MIN_DEPTH_Y = -1.2;
-
-export interface BreathState {
-  phase: number;            // 0..1 within current cycle
-  cycleDurationSec: number;
-  isInhaling: boolean;
-  isExhaling: boolean;
-  inhaleIntensity: number;  // 0..1 smooth envelope
-  exhaleIntensity: number;  // 0..1 smooth envelope
-  swell: number;            // 0..1 chest/BCD lung volume
-}
 
 export class DiveController {
   public readonly position = new THREE.Vector3(-9.8, -25, 6.0);
@@ -29,17 +21,10 @@ export class DiveController {
   public readonly velocity = new THREE.Vector3(0, 0, 0);
   public readonly bodyForward = new THREE.Vector3(0, 0, -1);
 
+  public readonly physiologySim: PhysiologySim;
   public readonly physiology: DiverPhysiology;
+  public readonly breath: BreathState;
   public readonly tank: TankState;
-  public readonly breath: BreathState = {
-    phase: 0,
-    cycleDurationSec: 5.5,
-    isInhaling: true,
-    isExhaling: false,
-    inhaleIntensity: 0,
-    exhaleIntensity: 0,
-    swell: 0.3,
-  };
 
   // Input & kinematic flags
   public isMoving = false;
@@ -57,8 +42,21 @@ export class DiveController {
   private readonly moveTapTimestamps: number[] = [];
   private rapidTapPanicTimer = 0;
 
+  // Narcosis input inertia lag state (zero allocations)
+  private laggedForward = 0;
+  private laggedRight = 0;
+
   private onCycleTorchCb: (() => void) | null = null;
   private onToggleBackupCb: (() => void) | null = null;
+
+  // Pre-allocated physiology step input (zero per-frame heap allocations)
+  private readonly physInput: PhysiologyStepInput = {
+    posY: -25,
+    isFrogKicking: false,
+    isPanicKicking: false,
+    isCalmBreathing: false,
+    voidDread: 0,
+  };
 
   // Scratch vectors (zero per-frame heap allocations)
   private readonly aimDir = new THREE.Vector3(0, 0, -1);
@@ -74,6 +72,10 @@ export class DiveController {
     this.position.set(startX, startY, startZ);
     this.previousPosition.copy(this.position);
 
+    this.physiologySim = new PhysiologySim(startY);
+    this.physiology = this.physiologySim.state;
+    this.breath = this.physiologySim.breath;
+
     const startDepthFt = Math.max(0, -startY * METERS_TO_FEET);
     const startAta = 1.0 + startDepthFt / 33.0;
     // Start near-neutral at -25m (tiny negative bias for subtle suspended stillness)
@@ -88,21 +90,6 @@ export class DiveController {
       valveOpen: true,
     };
 
-    this.physiology = {
-      depthFt: startDepthFt,
-      ambientAta: startAta,
-      heartRateBpm: 64,
-      panic: 0,
-      co2Load: 0,
-      narcosis: 0,
-      oxToxLoad: 0,
-      hpns: 0,
-      decoCeilingFt: 0,
-      decoRemainingSec: 0,
-      dcsDamage: 0,
-      alive: true,
-    };
-
     this.boundKeyDown = this.handleKeyDown.bind(this);
     this.boundKeyUp = this.handleKeyUp.bind(this);
     this.boundBlur = this.handleBlur.bind(this);
@@ -114,9 +101,24 @@ export class DiveController {
 
   public setForceWristZoom(force: boolean): void {
     this.forceWristZoom = force;
-    if (force) {
-      this.wristZoomHeld = true;
-    }
+    this.wristZoomHeld = force || this.keysDown.has('Tab') || this.keysDown.has('KeyQ');
+  }
+
+  public setPsi(psi: number): void {
+    const clamped = Math.max(0, Math.min(this.tank.maxPsi, psi));
+    this.tank.psi = clamped;
+    this.physiologySim.onPsiMutated(clamped);
+  }
+
+  public teleportTo(x: number, y: number, z: number): void {
+    this.position.set(x, y, z);
+    this.previousPosition.set(x, y, z);
+    this.velocity.set(0, 0, 0);
+    const depthFt = Math.max(0, -y * METERS_TO_FEET);
+    const ata = 1.0 + depthFt / 33.0;
+    this.bcdAirVolume = NEUTRAL_VOL * ata * 0.998;
+    this.physiology.depthFt = depthFt;
+    this.physiology.ambientAta = ata;
   }
 
   public setTorchCallbacks(onCycle: () => void, onToggleBackup: () => void): void {
@@ -175,7 +177,8 @@ export class DiveController {
   public step(
     dt: number,
     cameraAimDir: THREE.Vector3,
-    collider: CaveCollider
+    collider: CaveCollider,
+    voidDread = 0
   ): void {
     this.elapsedSec += dt;
     this.previousPosition.copy(this.position);
@@ -189,59 +192,82 @@ export class DiveController {
       this.rapidTapPanicTimer = Math.max(0, this.rapidTapPanicTimer - dt);
     }
 
-    // Current depth & ambient pressure
+    // Current depth & ambient pressure for buoyancy
     const depthFt = Math.max(0, -this.position.y * METERS_TO_FEET);
     const ambientAta = 1.0 + depthFt / 33.0;
-    this.physiology.depthFt = depthFt;
-    this.physiology.ambientAta = ambientAta;
+    const isLimp = this.physiologySim.isLimp;
 
-    // BCD inflate (Space) / deflate (Ctrl)
-    const inflateHeld = this.keysDown.has('Space');
-    const deflateHeld =
-      this.keysDown.has('ControlLeft') || this.keysDown.has('ControlRight');
+    // BCD inflate (Space) / deflate (Ctrl) — disabled when limp/unconscious
+    if (!isLimp) {
+      const inflateHeld = this.keysDown.has('Space');
+      const deflateHeld =
+        this.keysDown.has('ControlLeft') || this.keysDown.has('ControlRight');
 
-    if (inflateHeld && !deflateHeld && this.tank.psi > 0) {
-      // Scuba power inflator injects ambient-pressure air from the tank
-      this.bcdAirVolume += 1.65 * ambientAta * dt;
-      this.tank.psi = Math.max(0, this.tank.psi - 1.4 * ambientAta * dt);
-    } else if (deflateHeld && !inflateHeld) {
-      // Venting releases physical volume proportionally to ambient pressure
-      this.bcdAirVolume -= 1.85 * ambientAta * dt;
+      if (inflateHeld && !deflateHeld && this.tank.psi > 0) {
+        // Scuba power inflator injects ambient-pressure air from the tank
+        this.bcdAirVolume += 1.65 * ambientAta * dt;
+        this.tank.psi = Math.max(0, this.tank.psi - 1.4 * ambientAta * dt);
+      } else if (deflateHeld && !inflateHeld) {
+        // Venting releases physical volume proportionally to ambient pressure
+        this.bcdAirVolume -= 1.85 * ambientAta * dt;
+      }
     }
     this.bcdAirVolume = Math.max(0.0, Math.min(20.0, this.bcdAirVolume));
 
     // Read directional swim input
-    const w = this.keysDown.has('KeyW') ? 1 : 0;
-    const s = this.keysDown.has('KeyS') ? 1 : 0;
-    const d = this.keysDown.has('KeyD') ? 1 : 0;
-    const a = this.keysDown.has('KeyA') ? 1 : 0;
+    let rawFwd = 0;
+    let rawRight = 0;
+    if (!isLimp) {
+      const w = this.keysDown.has('KeyW') ? 1 : 0;
+      const s = this.keysDown.has('KeyS') ? 1 : 0;
+      const d = this.keysDown.has('KeyD') ? 1 : 0;
+      const a = this.keysDown.has('KeyA') ? 1 : 0;
+      rawFwd = w - s;
+      rawRight = d - a;
+    }
 
-    let fwd = w - s;
-    let right = d - a;
-    const wantsMove = fwd !== 0 || right !== 0;
+    const wantsMove = rawFwd !== 0 || rawRight !== 0;
 
-    // Hold C while still = calm breathing: stops kicks and speeds panic recovery
-    const calmKeyHeld = this.keysDown.has('KeyC');
+    // Hold C while still = calm breathing: stops kicks and lowers BPM, CO2 & panic
+    const calmKeyHeld = !isLimp && this.keysDown.has('KeyC');
     const currentSpeed = this.velocity.length();
     this.isCalmBreathing = calmKeyHeld && (!wantsMove || currentSpeed < 0.75);
 
     if (this.isCalmBreathing) {
-      fwd = 0;
-      right = 0;
+      rawFwd = 0;
+      rawRight = 0;
     }
 
+    // Nitrogen Narcosis input inertia lag (instant when narcosis == 0; sluggish underwater drift at high narcosis)
+    const narcosis = this.physiology.narcosis;
+    if (narcosis > 0.02) {
+      const lagRate = THREE.MathUtils.lerp(16.0, 2.0, narcosis);
+      const alpha = 1 - Math.exp(-lagRate * dt);
+      this.laggedForward += (rawFwd - this.laggedForward) * alpha;
+      this.laggedRight += (rawRight - this.laggedRight) * alpha;
+      if (Math.abs(this.laggedForward) < 0.01 && rawFwd === 0) this.laggedForward = 0;
+      if (Math.abs(this.laggedRight) < 0.01 && rawRight === 0) this.laggedRight = 0;
+    } else {
+      this.laggedForward = rawFwd;
+      this.laggedRight = rawRight;
+    }
+
+    const fwd = this.laggedForward;
+    const right = this.laggedRight;
     this.inputForward = fwd;
     this.inputRight = right;
-    this.isMoving = fwd !== 0 || right !== 0;
+    this.isMoving = Math.abs(fwd) > 0.04 || Math.abs(right) > 0.04;
 
     const shiftHeld =
       this.keysDown.has('ShiftLeft') || this.keysDown.has('ShiftRight');
 
     // Panic flutter-kick triggered by Shift+move or rapid tapping (>=3 downs in 0.6s)
     this.isPanicKicking =
+      !isLimp &&
       !this.isCalmBreathing &&
-      ((this.isMoving && shiftHeld) || (this.rapidTapPanicTimer > 0 && (this.isMoving || currentSpeed > 0.2)));
-    this.isFrogKicking = !this.isCalmBreathing && this.isMoving && !this.isPanicKicking;
+      ((this.isMoving && shiftHeld) ||
+        (this.rapidTapPanicTimer > 0 && (this.isMoving || currentSpeed > 0.2)));
+    this.isFrogKicking = !isLimp && !this.isCalmBreathing && this.isMoving && !this.isPanicKicking;
 
     // Build 6-DOF thrust vector relative to camera aim
     this.aimDir.copy(cameraAimDir).normalize();
@@ -252,15 +278,16 @@ export class DiveController {
       this.rightDir.normalize();
     }
 
-    if (this.isMoving) {
+    if (this.isMoving && !isLimp) {
       const fwdScale = fwd < 0 ? BACK_MULT : 1.0;
       this.thrustDir
         .set(0, 0, 0)
         .addScaledVector(this.aimDir, fwd * fwdScale)
         .addScaledVector(this.rightDir, right * STRAFE_MULT);
 
-      if (this.thrustDir.lengthSq() > 1.0) {
-        this.thrustDir.normalize();
+      const tLenSq = this.thrustDir.lengthSq();
+      if (tLenSq > 1.0) {
+        this.thrustDir.multiplyScalar(1 / Math.sqrt(tLenSq));
       }
 
       const thrustMag = this.isPanicKicking ? PANIC_THRUST : FROG_THRUST;
@@ -272,10 +299,14 @@ export class DiveController {
 
     // --- Boyle's Law Buoyancy & Quadratic Drag (exact SPEC section 5) ---
     const effectiveBcdVol = this.bcdAirVolume / ambientAta; // Boyle's Law compression
-    const buoyancyAccel = Math.max(
+    let buoyancyAccel = Math.max(
       -3.2,
       Math.min(3.2, (effectiveBcdVol - NEUTRAL_VOL) * BUOYANCY_GAIN)
     );
+    // When limp/blacked out, subtle slow uncontrolled drift
+    if (isLimp && Math.abs(buoyancyAccel) < 0.08) {
+      buoyancyAccel = -0.14;
+    }
 
     this.velocity.y += buoyancyAccel * dt;
     const speed = this.velocity.length();
@@ -295,78 +326,18 @@ export class DiveController {
     }
 
     // Update rough body forward axis for oriented capsule collision
-    this.bodyForward.lerp(this.aimDir, Math.min(1, 5 * dt)).normalize();
+    const bodyTurnRate = THREE.MathUtils.lerp(5.0, 2.0, narcosis);
+    this.bodyForward.lerp(this.aimDir, Math.min(1, bodyTurnRate * dt)).normalize();
 
-    // Resolve capsule collision against cave BVH
+    // Resolve capsule collision against cave BVH (shaft + silt ledge)
     collider.resolveCapsule(this.position, this.velocity, this.bodyForward, this.elapsedSec);
 
-    // Re-sync depth/ATA after collision push
-    const postDepthFt = Math.max(0, -this.position.y * METERS_TO_FEET);
-    const postAta = 1.0 + postDepthFt / 33.0;
-    this.physiology.depthFt = postDepthFt;
-    this.physiology.ambientAta = postAta;
-
-    // --- Panic, Heart Rate & Gas Burn ---
-    if (this.isPanicKicking) {
-      this.physiology.panic = Math.min(1.0, this.physiology.panic + 0.52 * dt);
-    } else if (this.isCalmBreathing) {
-      this.physiology.panic = Math.max(0.0, this.physiology.panic - 0.30 * dt);
-    } else {
-      const passiveDecay = this.isFrogKicking ? 0.045 : 0.085;
-      this.physiology.panic = Math.max(0.0, this.physiology.panic - passiveDecay * dt);
-    }
-
-    const exertionBpm = this.isPanicKicking ? 18 : this.isFrogKicking ? 8 : 0;
-    const calmOffset = this.isCalmBreathing ? -4 : 0;
-    const targetBpm = Math.max(
-      60,
-      Math.min(175, 62 + this.physiology.panic * 113 + exertionBpm + calmOffset)
-    );
-    this.physiology.heartRateBpm +=
-      (targetBpm - this.physiology.heartRateBpm) * Math.min(1, 2.4 * dt);
-
-    // RMV-based gas burn scaled by ambientAta and (1 + 1.4 * panic), x2.2 (+120%) during panic flutter-kick
-    if (this.tank.valveOpen && this.tank.psi > 0) {
-      const panicFactor = 1.0 + 1.4 * this.physiology.panic;
-      const kickFactor = this.isPanicKicking ? Math.max(2.2, panicFactor) : panicFactor;
-      const deltaPsi = RMV_BASE_PSI_PER_SEC * kickFactor * postAta * dt;
-      this.tank.psi = Math.max(0, this.tank.psi - deltaPsi);
-    }
-
-    // --- Unified Respiratory Cycle (drives Animator swell, Bubbles, and Regulator Audio) ---
-    const bpmNorm = (this.physiology.heartRateBpm - 60) / 115; // 0..1
-    const cycleSec = THREE.MathUtils.lerp(5.6, 1.75, bpmNorm);
-    this.breath.cycleDurationSec = cycleSec;
-    this.breath.phase = (this.breath.phase + dt / cycleSec) % 1.0;
-
-    const p = this.breath.phase;
-    // Phase breakdown: [0.00..0.38] Inhale, [0.38..0.46] Pause, [0.46..0.86] Exhale, [0.86..1.00] Pause
-    if (p < 0.38) {
-      const u = p / 0.38;
-      this.breath.isInhaling = true;
-      this.breath.isExhaling = false;
-      this.breath.inhaleIntensity = Math.sin(u * Math.PI);
-      this.breath.exhaleIntensity = 0;
-      this.breath.swell = 0.5 - 0.5 * Math.cos(u * Math.PI);
-    } else if (p < 0.46) {
-      this.breath.isInhaling = false;
-      this.breath.isExhaling = false;
-      this.breath.inhaleIntensity = 0;
-      this.breath.exhaleIntensity = 0;
-      this.breath.swell = 1.0;
-    } else if (p < 0.86) {
-      const u = (p - 0.46) / 0.40;
-      this.breath.isInhaling = false;
-      this.breath.isExhaling = true;
-      this.breath.inhaleIntensity = 0;
-      this.breath.exhaleIntensity = Math.sin(u * Math.PI);
-      this.breath.swell = 0.5 + 0.5 * Math.cos(u * Math.PI);
-    } else {
-      this.breath.isInhaling = false;
-      this.breath.isExhaling = false;
-      this.breath.inhaleIntensity = 0;
-      this.breath.exhaleIntensity = 0;
-      this.breath.swell = 0.0;
-    }
+    // Single source of truth: step PhysiologySim at fixed 60 Hz
+    this.physInput.posY = this.position.y;
+    this.physInput.isFrogKicking = this.isFrogKicking;
+    this.physInput.isPanicKicking = this.isPanicKicking;
+    this.physInput.isCalmBreathing = this.isCalmBreathing;
+    this.physInput.voidDread = voidDread;
+    this.physiologySim.step(dt, this.tank, this.physInput);
   }
 }

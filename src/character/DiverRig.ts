@@ -577,6 +577,8 @@ export class DiverRig {
   // Display meshes / materials exposed to DiegeticGearDisplay & AbyssSceneRig
   public readonly wristDisplayMesh: THREE.Mesh;
   public readonly wristDisplayMaterial: THREE.MeshStandardMaterial;
+  public readonly wristDecoLedMesh: THREE.Mesh;
+  public readonly wristDecoLedMaterial: THREE.MeshBasicMaterial;
   public readonly torchLensMaterial: THREE.MeshStandardMaterial;
   public readonly backupLensMaterial: THREE.MeshStandardMaterial;
 
@@ -880,6 +882,11 @@ export class DiverRig {
       emissiveIntensity: 0.65,
     });
 
+    this.wristDecoLedMaterial = new THREE.MeshBasicMaterial({
+      color: 0x220808,
+      toneMapped: true,
+    });
+
     // =========================================================================
     // 2. TORSO MOUNTS: BCD swell target, back-tank PSI LED bar in the twinset valley, rim light
     // =========================================================================
@@ -984,6 +991,14 @@ export class DiverRig {
     this.wristDisplayMesh = new THREE.Mesh(displayGeo, this.wristDisplayMaterial);
     this.wristDisplayMesh.position.y = 0.015;
     this.wristConsoleGroup.add(this.wristDisplayMesh);
+
+    // Tiny physical red deco-violation LED dome on the upper-right wrist console bezel (zero extra scene lights)
+    const decoLedGeo = new THREE.SphereGeometry(0.0052, 10, 8);
+    decoLedGeo.scale(1.0, 0.55, 1.0);
+    this.wristDecoLedMesh = new THREE.Mesh(decoLedGeo, this.wristDecoLedMaterial);
+    this.wristDecoLedMesh.name = 'WristDecoViolationLed';
+    this.wristDecoLedMesh.position.set(0.057, 0.0175, -0.058);
+    this.wristConsoleGroup.add(this.wristDecoLedMesh);
 
     this.consoleSpillAnchor.position.set(0, 0.068, -0.04);
     this.wristConsoleGroup.add(this.consoleSpillAnchor);
