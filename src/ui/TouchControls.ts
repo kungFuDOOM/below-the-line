@@ -4,7 +4,10 @@ import type { ThirdPersonCamera } from '../core/ThirdPersonCamera';
 const MAX_STICK_RADIUS = 54;
 const STICK_DEADZONE = 0.1;
 const SPRINT_THRESHOLD = 0.94;
-const TOUCH_LOOK_SENSITIVITY = 0.0042;
+const TOUCH_LOOK_SENSITIVITY = 0.0027;
+const TOUCH_LOOK_PITCH_SCALE = 0.85;
+const TOUCH_LOOK_DEADZONE_PX = 0.6;
+const TOUCH_LOOK_MAX_JUMP_PX = 120;
 const FLICK_WINDOW_SEC = 0.65;
 const LIGHT_LONG_PRESS_MS = 420;
 const WRIST_HOLD_THRESHOLD_MS = 320;
@@ -63,6 +66,8 @@ export class TouchControls {
   private lookTouchId: number | null = null;
   private lookLastX = 0;
   private lookLastY = 0;
+  private lookAccumX = 0;
+  private lookAccumY = 0;
 
   // Per-button active touch tracking (independent multi-touch)
   private upTouchId: number | null = null;
@@ -664,6 +669,55 @@ export class TouchControls {
     this.controller.setTouchMove(0, 0, false);
   }
 
+  private beginLook(id: number, clientX: number, clientY: number): void {
+    this.lookTouchId = id;
+    this.lookLastX = clientX;
+    this.lookLastY = clientY;
+    this.lookAccumX = 0;
+    this.lookAccumY = 0;
+  }
+
+  private updateLook(clientX: number, clientY: number): void {
+    const rawDx = clientX - this.lookLastX;
+    const rawDy = clientY - this.lookLastY;
+    this.lookLastX = clientX;
+    this.lookLastY = clientY;
+
+    // Clamp implausibly large single-event jumps (touch glitches / multi-touch hiccups)
+    const dx = Math.max(-TOUCH_LOOK_MAX_JUMP_PX, Math.min(TOUCH_LOOK_MAX_JUMP_PX, rawDx));
+    const dy = Math.max(-TOUCH_LOOK_MAX_JUMP_PX, Math.min(TOUCH_LOOK_MAX_JUMP_PX, rawDy));
+
+    // Accumulate sub-deadzone deltas so slow drags stay responsive while micro-jitter cancels out
+    this.lookAccumX += dx;
+    this.lookAccumY += dy;
+
+    let applyDx = 0;
+    let applyDy = 0;
+    if (Math.abs(this.lookAccumX) >= TOUCH_LOOK_DEADZONE_PX) {
+      applyDx = this.lookAccumX;
+      this.lookAccumX = 0;
+    }
+    if (Math.abs(this.lookAccumY) >= TOUCH_LOOK_DEADZONE_PX) {
+      applyDy = this.lookAccumY;
+      this.lookAccumY = 0;
+    }
+
+    if (applyDx !== 0 || applyDy !== 0) {
+      this.tpCamera.queueTouchLookDelta(
+        applyDx,
+        applyDy,
+        TOUCH_LOOK_SENSITIVITY,
+        TOUCH_LOOK_SENSITIVITY * TOUCH_LOOK_PITCH_SCALE
+      );
+    }
+  }
+
+  private endLook(): void {
+    this.lookTouchId = null;
+    this.lookAccumX = 0;
+    this.lookAccumY = 0;
+  }
+
   private handleCanvasTouchStart(e: TouchEvent): void {
     this.hasSeenRealTouch = true;
     if (!this.visible) return;
@@ -679,9 +733,7 @@ export class TouchControls {
         }
       } else {
         if (this.lookTouchId === null) {
-          this.lookTouchId = t.identifier;
-          this.lookLastX = t.clientX;
-          this.lookLastY = t.clientY;
+          this.beginLook(t.identifier, t.clientX, t.clientY);
         }
       }
     }
@@ -698,11 +750,7 @@ export class TouchControls {
         this.updateStick(t.clientX, t.clientY);
         handled = true;
       } else if (t.identifier === this.lookTouchId) {
-        const dx = t.clientX - this.lookLastX;
-        const dy = t.clientY - this.lookLastY;
-        this.lookLastX = t.clientX;
-        this.lookLastY = t.clientY;
-        this.tpCamera.applyLookDelta(dx, dy, TOUCH_LOOK_SENSITIVITY);
+        this.updateLook(t.clientX, t.clientY);
         handled = true;
       }
     }
@@ -717,7 +765,7 @@ export class TouchControls {
       if (t.identifier === this.stickTouchId) {
         this.endStick();
       } else if (t.identifier === this.lookTouchId) {
-        this.lookTouchId = null;
+        this.endLook();
       }
     }
   }
@@ -732,9 +780,7 @@ export class TouchControls {
         this.beginStick(MOUSE_SYNTH_ID, e.clientX, e.clientY);
       }
     } else if (this.lookTouchId === null) {
-      this.lookTouchId = MOUSE_SYNTH_ID;
-      this.lookLastX = e.clientX;
-      this.lookLastY = e.clientY;
+      this.beginLook(MOUSE_SYNTH_ID, e.clientX, e.clientY);
     }
   }
 
@@ -743,11 +789,7 @@ export class TouchControls {
     if (this.stickTouchId === MOUSE_SYNTH_ID) {
       this.updateStick(e.clientX, e.clientY);
     } else if (this.lookTouchId === MOUSE_SYNTH_ID) {
-      const dx = e.clientX - this.lookLastX;
-      const dy = e.clientY - this.lookLastY;
-      this.lookLastX = e.clientX;
-      this.lookLastY = e.clientY;
-      this.tpCamera.applyLookDelta(dx, dy, TOUCH_LOOK_SENSITIVITY);
+      this.updateLook(e.clientX, e.clientY);
     }
   }
 
@@ -757,7 +799,7 @@ export class TouchControls {
       this.endStick();
     }
     if (this.lookTouchId === MOUSE_SYNTH_ID) {
-      this.lookTouchId = null;
+      this.endLook();
     }
   }
 
@@ -765,7 +807,8 @@ export class TouchControls {
     if (this.stickTouchId !== null) {
       this.endStick();
     }
-    this.lookTouchId = null;
+    this.endLook();
+    this.tpCamera.clearPendingTouchLook();
     this.upTouchId = null;
     this.dnTouchId = null;
     this.calmTouchId = null;

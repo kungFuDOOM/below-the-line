@@ -285,9 +285,10 @@ export class DiverAnimator {
     this.velPitchSmoothed = 0;
     this.legTrail = 0;
 
-    // Horizontal prone trim: only a small camera-pitch influence
+    // Horizontal prone trim: only a small camera-pitch influence (suppressed in WristZoom)
+    const wristCalm = wristZoomActive ? 0 : 1;
     const rawPitch = clamp(
-      VISUAL_TRIM_PITCH + clamp(cameraPitch * CAMERA_PITCH_INFLUENCE, -0.12, 0.1),
+      VISUAL_TRIM_PITCH + clamp(cameraPitch * CAMERA_PITCH_INFLUENCE * wristCalm, -0.12, 0.1),
       -BODY_PITCH_LIMIT,
       BODY_PITCH_LIMIT
     );
@@ -343,6 +344,8 @@ export class DiverAnimator {
     this.frogWeight += (targetFrog - this.frogWeight) * frogAlpha;
     this.panicWeight += (targetPanic - this.panicWeight) * panicAlpha;
     this.wristWeight += (targetWrist - this.wristWeight) * wristAlpha;
+    if (this.wristWeight < 0.001) this.wristWeight = 0;
+    if (this.wristWeight > 0.999) this.wristWeight = 1;
     this.moveWeight += (targetMove - this.moveWeight) * moveAlpha;
     this.limpWeight += (targetLimp - this.limpWeight) * limpAlpha;
     this.freeFlowWeight += ((this.targetFreeFlow ? 1 : 0) - this.freeFlowWeight) * ffAlpha;
@@ -364,12 +367,12 @@ export class DiverAnimator {
     this.speedFactor += (clamp(speed / 1.7, 0, 1) - this.speedFactor) * speedAlpha;
 
     // Advance kick oscillators & emit stroke-crossing events for SiltSystem fin-tip raycasts
-    // Calm cave frog kick: ~0.6-0.85 Hz deliberate sweep + glide
-    const frogFreq = lerp(0.6, 0.85, this.speedFactor);
+    // Calm cave frog kick: ~0.45-0.58 Hz deliberate sweep + glide
+    const frogFreq = lerp(0.45, 0.58, this.speedFactor);
     this.frogPhase = (this.frogPhase + dt * frogFreq * TAU) % TAU;
     const curFrogCycle = this.frogPhase / TAU;
-    // Sprint flutter: ~1.6-1.95 Hz, smooth and controlled
-    const sprintFreq = lerp(1.6, 1.95, this.speedFactor);
+    // Sprint flutter: ~0.95-1.12 Hz, smooth and controlled
+    const sprintFreq = lerp(0.95, 1.12, this.speedFactor);
     this.panicPhase = (this.panicPhase + dt * sprintFreq * TAU) % TAU;
     const curFlutterL = Math.sin(this.panicPhase);
     const curFlutterR = -curFlutterL;
@@ -397,6 +400,8 @@ export class DiverAnimator {
     const yawRate = dt > 1e-4 ? clamp(yawDelta / dt, -4, 4) : 0;
     this.yawRateSmoothed += (yawRate - this.yawRateSmoothed) * (1 - Math.exp(-5.0 * dt));
 
+    const wristCalm = 1 - this.wristWeight;
+
     const turnScale = lerp(0.35, 1.0, this.moveWeight);
     const bankTarget =
       clamp(
@@ -404,7 +409,7 @@ export class DiverAnimator {
         -MAX_BANK,
         MAX_BANK
       ) *
-      (1 - 0.7 * this.wristWeight) *
+      wristCalm *
       (1 - this.limpWeight);
     this.bankSmoothed += (bankTarget - this.bankSmoothed) * (1 - Math.exp(-3.0 * dt));
     this.legTrail = clamp(this.yawRateSmoothed * 0.05, -0.1, 0.1) * lerp(0.4, 1.0, this.moveWeight);
@@ -417,18 +422,22 @@ export class DiverAnimator {
 
     const hoverWeight = Math.max(0, 1 - this.frogWeight - this.panicWeight);
     const narcSway = Math.max(0, (narcosis - 0.15) / 0.85);
-    // Sprint wobble kept tiny and slow (<= 0.04 rad)
-    const panicRoll = Math.sin(this.elapsed * 1.3) * 0.035 * this.panicWeight;
-    const panicPitch = Math.sin(this.elapsed * 1.05) * 0.025 * this.panicWeight;
-    const hoverPitchSway = Math.sin(this.elapsed * 0.55) * 0.012 * hoverWeight;
-    const hoverRollSway = Math.cos(this.elapsed * 0.42) * 0.015 * hoverWeight;
-    const narcosisRollSway = Math.sin(this.elapsed * 0.52) * 0.085 * narcSway;
+    // Sprint wobble & body sway damp out completely during WristZoom for a rock-steady console
+    const panicRoll = Math.sin(this.elapsed * 1.3) * 0.035 * this.panicWeight * wristCalm;
+    const panicPitch = Math.sin(this.elapsed * 1.05) * 0.025 * this.panicWeight * wristCalm;
+    const hoverPitchSway = Math.sin(this.elapsed * 0.55) * 0.012 * hoverWeight * wristCalm;
+    const hoverRollSway = Math.cos(this.elapsed * 0.42) * 0.015 * hoverWeight * wristCalm;
+    const narcosisRollSway = Math.sin(this.elapsed * 0.52) * 0.085 * narcSway * wristCalm;
     const limpRoll = Math.sin(this.elapsed * 0.35) * 0.38 * this.limpWeight;
     const limpPitch = -0.26 * this.limpWeight;
 
-    const camPitchTerm = clamp(cameraPitch * CAMERA_PITCH_INFLUENCE, -0.12, 0.1);
+    const camPitchTerm = clamp(cameraPitch * CAMERA_PITCH_INFLUENCE, -0.12, 0.1) * wristCalm;
     const rawBodyPitch = clamp(
-      VISUAL_TRIM_PITCH + this.velPitchSmoothed + camPitchTerm + panicPitch + hoverPitchSway,
+      VISUAL_TRIM_PITCH +
+        this.velPitchSmoothed * wristCalm +
+        camPitchTerm +
+        panicPitch +
+        hoverPitchSway,
       -BODY_PITCH_LIMIT,
       BODY_PITCH_LIMIT
     );
@@ -437,7 +446,7 @@ export class DiverAnimator {
       lerp(bodyPitch, limpPitch, this.limpWeight),
       cameraYaw,
       lerp(
-        this.bankSmoothed + panicRoll + hoverRollSway + narcosisRollSway,
+        this.bankSmoothed * wristCalm + panicRoll + hoverRollSway + narcosisRollSway,
         limpRoll,
         this.limpWeight
       ),
@@ -558,14 +567,16 @@ export class DiverAnimator {
     const aimSlerp = snap ? 1 : 1 - Math.exp(-aimSlerpRate * dt);
 
     // Spine follow-through on turns: the head leads the yaw, the torso lags a touch
-    const torsoLag = clamp(-this.yawRateSmoothed * 0.03, -0.08, 0.08);
-    const headLead = clamp(this.yawRateSmoothed * 0.08, -0.18, 0.18);
+    const wristCalm = 1 - this.wristWeight;
+    const torsoLag = clamp(-this.yawRateSmoothed * 0.03, -0.08, 0.08) * wristCalm;
+    const headLead = clamp(this.yawRateSmoothed * 0.08, -0.18, 0.18) * wristCalm;
 
-    // Torso leads gently into aim without breaking horizontal trim
+    // Torso leads gently into aim without breaking horizontal trim (steadied during WristZoom
+    // because the console arm is parented under torsoPivot)
     this.scratchEuler.set(
-      lerp(clamp(aimPitch * 0.22, -0.28, 0.25) + spasmX * 0.45, -0.14, limp),
-      lerp(aimYaw * 0.25 + torsoLag + spasmY * 0.35, 0.06, limp),
-      spasmZ * 0.35,
+      lerp((clamp(aimPitch * 0.22, -0.28, 0.25) + spasmX * 0.45) * wristCalm, -0.14, limp),
+      lerp((aimYaw * 0.25 + torsoLag + spasmY * 0.35) * wristCalm, 0.06, limp),
+      spasmZ * 0.35 * wristCalm,
       'YXZ'
     );
     this.scratchQuat.setFromEuler(this.scratchEuler);
@@ -658,7 +669,7 @@ export class DiverAnimator {
     const hovAnkleX = HOVER_ANKLE_X + Math.sin(hb + 1.6) * 0.012;
 
     // 2) Calm cave frog kick with hip -> knee -> ankle phase lag (whip)
-    const amp = lerp(0.55, 1.0, sf);
+    const amp = lerp(0.47, 0.85, sf);
     const cyc = this.frogPhase / TAU;
     this.frogShape(cyc);
     const spreadH = this.shSpread;
@@ -672,7 +683,7 @@ export class DiverAnimator {
     const frogHipX = HOVER_HIP_X + (0.07 * spreadH - 0.04 * extH) * amp;
     const frogHipY = HOVER_HIP_Y + 0.34 * spreadH * amp;
     const frogHipZ = -0.16 * spreadH * amp; // knees/shins rotate outward (right leg sign)
-    const frogKneeX = HOVER_KNEE_X + (-0.5 * flexK + 0.36 * extK) * amp; // -1.05 .. -0.19
+    const frogKneeX = HOVER_KNEE_X + (-0.5 * flexK + 0.36 * extK) * amp; // -0.98 .. -0.24
     const frogAnkleX = HOVER_ANKLE_X + (0.22 * flareA - 0.18 * extA) * amp;
     const frogAnkleY = 0.3 * flareA * amp;
 
@@ -680,12 +691,12 @@ export class DiverAnimator {
     const ampS = lerp(0.8, 1.0, sf);
     const phL = this.panicPhase;
     const phR = phL + Math.PI;
-    const flHipXL = 0.05 + 0.2 * ampS * Math.sin(phL);
-    const flHipXR = 0.05 + 0.2 * ampS * Math.sin(phR);
-    const flKneeXL = -0.45 + 0.28 * ampS * Math.sin(phL - 1.3);
-    const flKneeXR = -0.45 + 0.28 * ampS * Math.sin(phR - 1.3);
-    const flAnkleXL = 0.3 + 0.26 * ampS * Math.sin(phL - 2.4);
-    const flAnkleXR = 0.3 + 0.26 * ampS * Math.sin(phR - 2.4);
+    const flHipXL = 0.05 + 0.14 * ampS * Math.sin(phL);
+    const flHipXR = 0.05 + 0.14 * ampS * Math.sin(phR);
+    const flKneeXL = -0.45 + 0.18 * ampS * Math.sin(phL - 1.3);
+    const flKneeXR = -0.45 + 0.18 * ampS * Math.sin(phR - 1.3);
+    const flAnkleXL = 0.3 + 0.17 * ampS * Math.sin(phL - 2.4);
+    const flAnkleXR = 0.3 + 0.17 * ampS * Math.sin(phR - 2.4);
 
     // Normalize blend weights across the three active leg states
     const wSum = hoverWeight + this.frogWeight + this.panicWeight || 1;
@@ -806,15 +817,15 @@ export class DiverAnimator {
         .slerp(this.rightIkElbowSm, this.rightIkWeight);
     }
 
-    // --- Left arm ---
+    // --- Left arm (suppress HPNS tremor & oxtox spasms on the console arm during WristZoom) ---
     this.rig.leftShoulder.rotation.set(
-      p[LSH]! - hpnsHandX * 0.7 + spasmX * 0.7,
-      p[LSH + 1]! + hpnsHandY * 0.7 - spasmY * 0.6,
+      p[LSH]! + (-hpnsHandX * 0.7 + spasmX * 0.7) * wristCalm,
+      p[LSH + 1]! + (hpnsHandY * 0.7 - spasmY * 0.6) * wristCalm,
       p[LSH + 2]!
     );
     this.rig.leftElbow.rotation.set(
-      p[LEL]! - hpnsForearmX * 0.6 + spasmX * 0.7,
-      p[LEL + 1]! - hpnsForearmY * 0.6,
+      p[LEL]! + (-hpnsForearmX * 0.6 + spasmX * 0.7) * wristCalm,
+      p[LEL + 1]! - hpnsForearmY * 0.6 * wristCalm,
       p[LEL + 2]!
     );
 

@@ -97,6 +97,10 @@ export class ThirdPersonCamera {
   private shakeIntensity = 0;
   private shakeTime = 0;
 
+  // Short-window smoothed touch look accumulator (radians; zero post-lift inertia)
+  private pendingTouchYaw = 0;
+  private pendingTouchPitch = 0;
+
   // Periodic downward raycast for VoidDread (every 0.25s)
   private voidCheckAccum = 0.25;
   private overDeepVoid = false;
@@ -220,6 +224,32 @@ export class ThirdPersonCamera {
     }
   }
 
+  /**
+   * Queues filtered mobile touch-drag look deltas for short exponential low-pass smoothing
+   * inside update(dt), keeping 1:1 total angle response without post-lift inertia.
+   */
+  public queueTouchLookDelta(
+    deltaX: number,
+    deltaY: number,
+    yawSensitivity: number,
+    pitchSensitivity: number
+  ): void {
+    this.pendingTouchYaw += deltaX * yawSensitivity;
+    if (this.forcePitch === null) {
+      const targetPitch = THREE.MathUtils.clamp(
+        this.pitch - this.pendingTouchPitch - deltaY * pitchSensitivity,
+        MIN_PITCH,
+        MAX_PITCH
+      );
+      this.pendingTouchPitch = this.pitch - targetPitch;
+    }
+  }
+
+  public clearPendingTouchLook(): void {
+    this.pendingTouchYaw = 0;
+    this.pendingTouchPitch = 0;
+  }
+
   private handleMouseMove(e: MouseEvent): void {
     if (!this.pointerLocked) return;
     this.applyLookDelta(e.movementX, e.movementY, this.mouseSensitivity);
@@ -280,6 +310,8 @@ export class ThirdPersonCamera {
     this.voidDread = wantVoid ? 1 : 0;
     this.wristBlend = wristZoomActive ? 1 : 0;
     this.wideCinematic = this.targetWideCinematic;
+    this.pendingTouchYaw = 0;
+    this.pendingTouchPitch = 0;
 
     const exploreRight = this.customExploreOffsetX ?? EXPLORE_OFFSET_X;
     const wideH = THREE.MathUtils.lerp(EXPLORE_OFFSET_Y, WIDE_OFFSET_Y, this.wideCinematic);
@@ -339,6 +371,33 @@ export class ThirdPersonCamera {
     wristCamTargetPos: THREE.Vector3,
     wristCamLookAt: THREE.Vector3
   ): void {
+    // 0. Drain short-window smoothed mobile touch look deltas (exact 1:1 total delta, no inertia)
+    if (Math.abs(this.pendingTouchYaw) > 1e-6 || Math.abs(this.pendingTouchPitch) > 1e-6) {
+      const touchAlpha = 1 - Math.exp(-40.0 * dt);
+      const stepYaw = this.pendingTouchYaw * touchAlpha;
+      const stepPitch = this.pendingTouchPitch * touchAlpha;
+      this.pendingTouchYaw -= stepYaw;
+      this.pendingTouchPitch -= stepPitch;
+
+      if (Math.abs(this.pendingTouchYaw) < 1e-5) {
+        this.yaw -= stepYaw + this.pendingTouchYaw;
+        this.pendingTouchYaw = 0;
+      } else {
+        this.yaw -= stepYaw;
+      }
+
+      if (this.forcePitch === null) {
+        let pitchDelta = stepPitch;
+        if (Math.abs(this.pendingTouchPitch) < 1e-5) {
+          pitchDelta += this.pendingTouchPitch;
+          this.pendingTouchPitch = 0;
+        }
+        this.pitch = THREE.MathUtils.clamp(this.pitch - pitchDelta, MIN_PITCH, MAX_PITCH);
+      } else {
+        this.pendingTouchPitch = 0;
+      }
+    }
+
     if (this.forcePitch !== null) {
       this.pitch = this.forcePitch;
     }
@@ -526,7 +585,9 @@ export class ThirdPersonCamera {
         if (wLen > 1e-4) {
           this.armDir.multiplyScalar(1 / wLen);
           const safeW = Math.max(0.24, wristHit.distance - 0.04);
-          this.wristCamPos.copy(this.wristLookAt).addScaledVector(this.armDir, safeW);
+          if (safeW < wLen) {
+            this.wristCamPos.copy(this.wristLookAt).addScaledVector(this.armDir, safeW);
+          }
         }
       }
     }
@@ -545,16 +606,27 @@ export class ThirdPersonCamera {
       this.currentPos.lerp(this.blendedPos, posAlpha);
       this.currentLookAt.lerp(this.blendedLookAt, lookAlpha);
 
-      // Final hard wall guard on damped position relative to shoulder/wrist pivot
-      const guardOrigin = this.wristBlend > 0.5 ? this.wristLookAt : this.shoulderPos;
-      const guardRadius = this.wristBlend > 0.5 ? 0.14 : CAMERA_SPHERE_RADIUS;
+      // As wristBlend approaches 1, progressively lock rigidly onto the wrist anchors so the
+      // console stays rock-steady with zero damping lag (smooth ramp prevents enter/exit pop).
+      const rigidT = THREE.MathUtils.smoothstep(this.wristBlend, 0.8, 0.95);
+      if (rigidT > 0) {
+        this.currentPos.lerp(this.blendedPos, rigidT);
+        this.currentLookAt.lerp(this.blendedLookAt, rigidT);
+      }
+
+      // Final hard wall guard on position relative to shoulder/wrist pivot (consistent margins;
+      // only clamps on actual intersection to prevent oscillation in wrist view).
+      const isWristGuard = this.wristBlend > 0.5;
+      const guardOrigin = isWristGuard ? this.wristLookAt : this.shoulderPos;
+      const guardRadius = isWristGuard ? 0.14 : CAMERA_SPHERE_RADIUS;
+      const guardMargin = isWristGuard ? 0.04 : WALL_MARGIN;
       const guardHit = collider.sphereCast(guardOrigin, this.currentPos, guardRadius);
       if (guardHit.hit) {
         this.armDir.subVectors(this.currentPos, guardOrigin);
         const gLen = this.armDir.length();
-        if (gLen > 1e-4) {
+        if (gLen > 1e-4 && guardHit.distance < gLen) {
           this.armDir.multiplyScalar(1 / gLen);
-          const clampLen = Math.max(0.24, guardHit.distance - WALL_MARGIN);
+          const clampLen = Math.max(0.24, guardHit.distance - guardMargin);
           if (clampLen < gLen) {
             this.currentPos.copy(guardOrigin).addScaledVector(this.armDir, clampLen);
           }
@@ -588,14 +660,15 @@ export class ThirdPersonCamera {
     }
 
     this.camera.position.copy(this.currentPos);
-    if (this.shakeIntensity > 0.0005) {
-      const sx = Math.sin(this.shakeTime * 47.0) * this.shakeIntensity;
-      const sy = Math.cos(this.shakeTime * 59.0) * this.shakeIntensity;
+    const shakeScale = 1 - this.wristBlend;
+    if (this.shakeIntensity > 0.0005 && shakeScale > 0.001) {
+      const sx = Math.sin(this.shakeTime * 47.0) * this.shakeIntensity * shakeScale;
+      const sy = Math.cos(this.shakeTime * 59.0) * this.shakeIntensity * shakeScale;
       this.camera.position.addScaledVector(this.camRight, sx);
       this.camera.position.addScaledVector(this.camUp, sy);
     }
-    if (this.microShakeIntensity > 0.001) {
-      const s = this.microShakeIntensity;
+    if (this.microShakeIntensity > 0.001 && shakeScale > 0.001) {
+      const s = this.microShakeIntensity * shakeScale;
       const sx =
         (Math.sin(this.shakeElapsed * 53.0) * 0.6 + Math.cos(this.shakeElapsed * 89.0) * 0.4) *
         0.022 *

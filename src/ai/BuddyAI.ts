@@ -621,7 +621,7 @@ export class BuddyAI {
   }
 
   private animateDescending(dt: number): void {
-    this.kickPhase = (this.kickPhase + dt * 0.72 * Math.PI * 2) % (Math.PI * 2);
+    this.kickPhase = (this.kickPhase + dt * 0.55 * Math.PI * 2) % (Math.PI * 2);
     const frog = Math.sin(this.kickPhase);
 
     this.torsoPivot.rotation.set(0.05, 0, Math.sin(this.elapsed * 0.7) * 0.04);
@@ -657,30 +657,30 @@ export class BuddyAI {
    * illuminating a blazing warm spotlight pool right on his neck/collar while his left arm braces.
    */
   private animateTrappedNeckSignal(dt: number): void {
-    this.kickPhase = (this.kickPhase + dt * 3.1 * Math.PI * 2) % (Math.PI * 2);
+    this.kickPhase = (this.kickPhase + dt * 1.15 * Math.PI * 2) % (Math.PI * 2);
     const thrash = Math.sin(this.kickPhase);
-    const tremor = Math.sin(this.elapsed * 11.5) * 0.04;
+    const tremor = Math.sin(this.elapsed * 5.2) * 0.02;
 
-    this.torsoPivot.rotation.set(0.08, -0.18 + Math.sin(this.elapsed * 1.8) * 0.05, 0.12);
+    this.torsoPivot.rotation.set(0.08, -0.18 + Math.sin(this.elapsed * 1.5) * 0.04, 0.12);
     // Head lifts slightly back/sideways exposing throat cleanly toward camera & torch
     this.headPivot.rotation.set(0.68, -0.26, -0.10);
 
     // Right arm bent sharply across front of chest aiming torch canister straight back at his own throat!
     // RightShoulder extends forward-down-out slightly, then RightElbow folds steeply inward toward neck
-    this.rightShoulder.rotation.set(-0.42 + tremor, 0.48 + Math.sin(this.elapsed * 5.2) * 0.06, -0.25);
+    this.rightShoulder.rotation.set(-0.42 + tremor, 0.48 + Math.sin(this.elapsed * 2.4) * 0.035, -0.25);
     this.rightElbow.rotation.set(0.72 + tremor, 2.02, 0.18);
 
     // Left arm bracing/clutching desperately near throat / rock overhang
-    this.leftShoulder.rotation.set(0.28 + Math.sin(this.elapsed * 2.4) * 0.08, 0.65, -0.15);
+    this.leftShoulder.rotation.set(0.28 + Math.sin(this.elapsed * 1.6) * 0.05, 0.65, -0.15);
     this.leftElbow.rotation.set(0.55, -0.45, 0);
 
-    // Frantic flutter-kick trying to stay clear under overhang
-    this.leftHip.rotation.set(0.45 + thrash * 0.32, -0.08, 0);
-    this.rightHip.rotation.set(0.45 - thrash * 0.32, 0.08, 0);
-    this.leftKnee.rotation.set(-0.18 - Math.max(0, -thrash) * 0.34, 0, 0);
-    this.rightKnee.rotation.set(-0.18 - Math.max(0, thrash) * 0.34, 0, 0);
-    this.leftAnkle.rotation.set(0.36 + thrash * 0.25, 0, 0);
-    this.rightAnkle.rotation.set(0.36 - thrash * 0.25, 0, 0);
+    // Distressed flutter-kick (~1.15 Hz) trying to stay clear under overhang
+    this.leftHip.rotation.set(0.45 + thrash * 0.20, -0.08, 0);
+    this.rightHip.rotation.set(0.45 - thrash * 0.20, 0.08, 0);
+    this.leftKnee.rotation.set(-0.18 - Math.max(0, -thrash) * 0.22, 0, 0);
+    this.rightKnee.rotation.set(-0.18 - Math.max(0, thrash) * 0.22, 0, 0);
+    this.leftAnkle.rotation.set(0.36 + thrash * 0.17, 0, 0);
+    this.rightAnkle.rotation.set(0.36 - thrash * 0.17, 0, 0);
 
     // Strong blazing throat spotlight + tight short beam cone striking right onto Tao's neck
     const pulse = 0.88 + 0.12 * Math.sin(this.elapsed * 8.5);
@@ -697,16 +697,16 @@ export class BuddyAI {
    * labored kicks assist the ascent.
    */
   private animateTowed(dt: number): void {
-    this.kickPhase = (this.kickPhase + dt * 1.1 * Math.PI * 2) % (Math.PI * 2);
-    const weakKick = Math.sin(this.kickPhase) * 0.22;
-    const breathSway = Math.sin(this.elapsed * 2.6) * 0.03;
+    this.kickPhase = (this.kickPhase + dt * 0.82 * Math.PI * 2) % (Math.PI * 2);
+    const weakKick = Math.sin(this.kickPhase) * 0.16;
+    const breathSway = Math.sin(this.elapsed * 1.8) * 0.025;
 
     this.torsoPivot.rotation.set(0.06 + breathSway, -0.22, 0.08);
     // Head turned slightly toward player & camera so mouthpiece + yellow hose + throat torch spot all read clearly!
     this.headPivot.rotation.set(0.62, -0.34, -0.06);
 
     // Right arm still angled inward shining his torch across his own throat/collar
-    this.rightShoulder.rotation.set(-0.38, 0.46 + Math.sin(this.elapsed * 3.8) * 0.04, -0.22);
+    this.rightShoulder.rotation.set(-0.38, 0.46 + Math.sin(this.elapsed * 2.0) * 0.025, -0.22);
     this.rightElbow.rotation.set(0.68, 1.98, 0.16);
 
     // Left arm tucked forward near his chest/regulator hose

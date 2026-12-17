@@ -2004,11 +2004,11 @@ export class Level1TheShaft {
       const isSlowFrog = b.mode === 'descend' || b.mode === 'abyss_drift';
 
       // Subtle buoyancy bob
-      const bobY = Math.sin(t * (isPanic ? 3.2 : 0.85)) * (isPanic ? 0.14 : 0.08);
+      const bobY = Math.sin(t * (isPanic ? 1.45 : 0.85)) * (isPanic ? 0.09 : 0.08);
       b.root.position.set(b.position.x, b.position.y + bobY, b.position.z);
 
       const rollSway = isPanic
-        ? Math.cos(t * 5.2) * 0.24
+        ? Math.cos(t * 1.9) * 0.12
         : Math.sin(t * 0.62) * 0.05;
       this.tmpEuler.set(b.pitch + 0.22, b.yaw, b.roll + rollSway, 'YXZ');
       b.root.quaternion.setFromEuler(this.tmpEuler);
@@ -2016,37 +2016,40 @@ export class Level1TheShaft {
       // Head looks slightly forward along travel direction
       b.bones.headPivot.rotation.set(0.55 + Math.sin(t * 0.7) * 0.05, Math.sin(t * 0.45) * 0.12, 0);
 
-      // Right arm holds dive torch steady ahead (or whips erratically during panic)
-      const beamSweepY = isPanic ? Math.sin(t * 4.8) * 0.55 : Math.sin(t * 0.55) * 0.14;
-      const beamSweepX = isPanic ? Math.cos(t * 4.1) * 0.42 : -0.06 + Math.cos(t * 0.48) * 0.08;
+      // Right arm holds dive torch steady ahead (or sweeps urgently during panic)
+      const beamSweepY = isPanic ? Math.sin(t * 1.9) * 0.30 : Math.sin(t * 0.55) * 0.14;
+      const beamSweepX = isPanic
+        ? -0.04 + Math.cos(t * 1.65) * 0.22
+        : -0.06 + Math.cos(t * 0.48) * 0.08;
       b.bones.rightShoulder.rotation.set(beamSweepX, beamSweepY, 0);
       b.bones.rightElbow.rotation.set(0.06, 0.05, 0);
 
-      // Left arm in trim (or frantic flail during panic)
+      // Left arm in trim (or distressed bracing/reaching during panic)
       if (isPanic) {
         b.bones.leftShoulder.rotation.set(
-          -0.1 + Math.sin(t * 6.5) * 0.65,
-          0.78 + Math.cos(t * 5.2) * 0.4,
+          -0.1 + Math.sin(t * 2.4) * 0.28,
+          0.55 + Math.cos(t * 1.9) * 0.18,
           0
         );
-        b.bones.leftElbow.rotation.set(0.45 + Math.sin(t * 6.0) * 0.35, 0.2, 0);
+        b.bones.leftElbow.rotation.set(0.45 + Math.sin(t * 2.2) * 0.16, 0.12, 0);
       } else {
         b.bones.leftShoulder.rotation.set(-0.18 + Math.cos(t * 0.8) * 0.04, 0.16, 0);
         b.bones.leftElbow.rotation.set(0.24, -0.32, 0);
       }
 
-      // Legs: controlled frog-kick vs panic flutter-kick
+      // Legs: controlled frog-kick vs distressed (~1.1 Hz) flutter-kick
       if (isPanic) {
-        const fl = Math.sin(t * 22.0);
-        b.bones.leftHip.rotation.set(0.54 + fl * 0.42, -0.04, 0);
-        b.bones.leftKnee.rotation.set(-0.08 - Math.max(0, -fl) * 0.4, 0, 0);
-        b.bones.leftAnkle.rotation.set(0.42 + Math.cos(t * 22.0) * 0.38, 0, 0);
+        const fl = Math.sin(t * 6.9);
+        const flCos = Math.cos(t * 6.9);
+        b.bones.leftHip.rotation.set(0.54 + fl * 0.24, -0.04, 0);
+        b.bones.leftKnee.rotation.set(-0.08 - Math.max(0, -fl) * 0.24, 0, 0);
+        b.bones.leftAnkle.rotation.set(0.42 + flCos * 0.22, 0, 0);
 
-        b.bones.rightHip.rotation.set(0.54 - fl * 0.42, 0.04, 0);
-        b.bones.rightKnee.rotation.set(-0.08 - Math.max(0, fl) * 0.4, 0, 0);
-        b.bones.rightAnkle.rotation.set(0.42 - Math.cos(t * 22.0) * 0.38, 0, 0);
+        b.bones.rightHip.rotation.set(0.54 - fl * 0.24, 0.04, 0);
+        b.bones.rightKnee.rotation.set(-0.08 - Math.max(0, fl) * 0.24, 0, 0);
+        b.bones.rightAnkle.rotation.set(0.42 - flCos * 0.22, 0, 0);
       } else {
-        const frogCycle = (t * (isSlowFrog ? 0.68 : 0.42)) % 1.0;
+        const frogCycle = (t * (isSlowFrog ? 0.52 : 0.38)) % 1.0;
         const spread = frogCycle < 0.45 ? Math.sin((frogCycle / 0.45) * Math.PI) : 0;
         const hipX = 0.38 + spread * 0.12;
         const hipY = 0.04 + spread * 0.48;
