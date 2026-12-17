@@ -128,6 +128,7 @@ export class TouchControls {
       for (let i = 0; i < slots.length; i++) {
         const slot = slots[i]!;
         const btn = this.createBtn(String(slot), 'btl-touch-btn btl-touch-gas-btn');
+        btn.setAttribute('aria-label', `GAS ${slot}`);
         if (slot === 1) btn.classList.add('is-active');
         this.bindTapButton(btn, () => {
           this.controller.triggerGasSlot(slot);

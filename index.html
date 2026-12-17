@@ -365,27 +365,28 @@
       .btl-touch-gas-row {
         display: flex;
         align-items: center;
-        gap: 5px;
-        padding: 3px 5px 3px 8px;
+        gap: 6px;
+        padding: 4px 5px 4px 10px;
         border-radius: 999px;
-        background: rgba(6, 12, 14, 0.46);
-        border: 1px solid rgba(152, 186, 180, 0.18);
+        background: rgba(6, 12, 14, 0.50);
+        border: 1px solid rgba(164, 200, 194, 0.24);
         backdrop-filter: blur(6px);
         -webkit-backdrop-filter: blur(6px);
         pointer-events: auto;
       }
 
       .btl-touch-gas-tag {
-        font-size: 9px;
+        font-size: 10px;
+        font-weight: 600;
         letter-spacing: 0.14em;
-        color: rgba(154, 186, 180, 0.65);
+        color: rgba(184, 214, 208, 0.82);
         margin-right: 2px;
       }
 
       .btl-touch-util-row {
         display: flex;
         align-items: center;
-        gap: 7px;
+        gap: 8px;
       }
 
       .btl-touch-primary-grid {
@@ -397,26 +398,30 @@
       .btl-touch-col {
         display: flex;
         flex-direction: column;
+        align-items: center;
         gap: 9px;
       }
 
       .btl-touch-bcd-stack {
         display: flex;
         flex-direction: column;
-        gap: 8px;
+        gap: 9px;
       }
 
       .btl-touch-btn {
         appearance: none;
         pointer-events: auto;
         touch-action: none;
+        min-width: 44px;
+        min-height: 44px;
         font-family: inherit;
-        font-size: 10px;
-        font-weight: 500;
-        letter-spacing: 0.12em;
-        color: rgba(214, 232, 228, 0.78);
-        background: rgba(6, 13, 15, 0.44);
-        border: 1px solid rgba(156, 190, 184, 0.22);
+        font-size: 11.5px;
+        font-weight: 600;
+        letter-spacing: 0.11em;
+        color: rgba(228, 242, 239, 0.90);
+        text-shadow: 0 1px 2px rgba(0, 0, 0, 0.65);
+        background: rgba(6, 13, 15, 0.50);
+        border: 1px solid rgba(168, 206, 198, 0.30);
         backdrop-filter: blur(6px);
         -webkit-backdrop-filter: blur(6px);
         display: flex;
@@ -427,78 +432,95 @@
       }
 
       .btl-touch-btn.is-pressed {
-        background: rgba(34, 68, 72, 0.62);
-        border-color: rgba(190, 234, 226, 0.56);
-        color: #f0f8f6;
+        background: rgba(34, 68, 72, 0.66);
+        border-color: rgba(196, 238, 230, 0.64);
+        color: #f4faf8;
         transform: scale(0.95);
       }
 
       .btl-touch-btn.is-active {
-        background: rgba(26, 58, 60, 0.58);
-        border-color: rgba(132, 214, 196, 0.56);
-        color: #dff7f0;
+        background: rgba(26, 58, 60, 0.62);
+        border-color: rgba(138, 222, 204, 0.64);
+        color: #e6fbf4;
       }
 
       .btl-touch-pill {
-        height: 34px;
-        padding: 0 12px;
+        min-width: 68px;
+        height: 44px;
+        padding: 0 14px;
         border-radius: 999px;
+        font-size: 11px;
       }
 
       .btl-touch-micro {
-        height: 34px;
-        padding: 0 9px;
+        min-width: 48px;
+        height: 44px;
+        padding: 0 11px;
         border-radius: 999px;
-        font-size: 9px;
-        color: rgba(182, 206, 202, 0.72);
+        font-size: 11px;
+        color: rgba(214, 232, 228, 0.86);
       }
 
       .btl-touch-gas-btn {
-        width: 28px;
-        height: 26px;
-        border-radius: 999px;
-        font-size: 10px;
-        background: rgba(12, 22, 24, 0.36);
-        border-color: rgba(150, 184, 178, 0.18);
+        width: 44px;
+        height: 44px;
+        border-radius: 50%;
+        font-size: 12px;
+        background: rgba(12, 22, 24, 0.42);
+        border-color: rgba(164, 200, 194, 0.24);
       }
 
       .btl-touch-circle {
-        width: 50px;
-        height: 50px;
+        width: 52px;
+        height: 52px;
         border-radius: 50%;
+        font-size: 11px;
       }
 
       .btl-touch-act {
-        width: 54px;
-        height: 54px;
-        border-color: rgba(174, 212, 204, 0.32);
+        width: 56px;
+        height: 56px;
+        font-size: 12px;
+        border-color: rgba(182, 222, 214, 0.40);
       }
 
       .btl-touch-bcd {
-        width: 48px;
-        height: 46px;
+        width: 52px;
+        height: 48px;
         border-radius: 16px;
+        font-size: 12px;
       }
 
       @media (max-height: 450px) {
         .btl-touch-dock {
-          gap: 6px;
+          right: max(12px, env(safe-area-inset-right));
+          bottom: max(12px, env(safe-area-inset-bottom));
+          gap: 7px;
+        }
+        .btl-touch-gas-row {
+          padding: 3px 4px 3px 9px;
+          gap: 5px;
+        }
+        .btl-touch-col,
+        .btl-touch-bcd-stack {
+          gap: 8px;
         }
         .btl-touch-circle {
-          width: 44px;
-          height: 44px;
-        }
-        .btl-touch-act {
           width: 48px;
           height: 48px;
         }
+        .btl-touch-act {
+          width: 52px;
+          height: 52px;
+        }
         .btl-touch-bcd {
-          width: 44px;
-          height: 40px;
+          width: 48px;
+          height: 46px;
         }
         .btl-touch-pill,
-        .btl-touch-micro {
-          height: 30px;
+        .btl-touch-micro,
+        .btl-touch-gas-btn {
+          height: 44px;
         }
       }
     </style>
