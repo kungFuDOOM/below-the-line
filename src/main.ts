@@ -45,7 +45,7 @@ const SANDBOX_CONFIG: LevelConfig = {
   year: 1973,
   location: 'Floorless Limestone Shaft',
   fogColor: 0x000000,
-  fogDensity: 0.042,
+  fogDensity: 0.026,
   startDepthMeters: 25,
   maxDepthMeters: 135,
   wristDisplayStyle: 'analog1973',
@@ -124,7 +124,7 @@ async function launchLevel(
   renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
   renderer.setSize(window.innerWidth, window.innerHeight, false);
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
-  renderer.toneMappingExposure = 0.85;
+  renderer.toneMappingExposure = 1.15;
   renderer.outputColorSpace = THREE.SRGBColorSpace;
   renderer.shadowMap.enabled = true;
   renderer.shadowMap.type = THREE.PCFSoftShadowMap;
@@ -305,20 +305,23 @@ async function launchLevel(
   const siltSystem = new SiltSystem(scene);
   const postProcess = new PostProcessPipeline(renderer, scene, camera);
 
-  // Configure Level 2 (Jiudan North) 2m rain-runoff murk, tight ~1.0m over-shoulder pull-in & technical gas
+  // Configure Level 2 (Jiudan North) rain-runoff murk, tight ~1.0m over-shoulder pull-in & technical gas
   if (level2) {
     tpCamera.setTightPullInProfile(true);
     tpCamera.yaw = level2.startYaw;
     tpCamera.pitch = level2.startPitch;
     abyssRig.applyRainMurkPreset(scene);
-    siltSystem.setFogDensity(0.34);
-    gearDisplay.setFogDensity(0.34);
+    siltSystem.setFogDensity(0.165);
+    gearDisplay.setFogDensity(0.165);
     gearDisplay.setDisplayStyle('lcd', 'TX 8/70');
     controller.setGasMix({ name: 'TRIMIX', o2: 0.08, n2: 0.22, he: 0.70 }, 2400, 3000);
     controller.setLevelCallbacks(
       (slot) => level2!.handleGasSwitch(slot, controller, gearDisplay),
       () => level2!.handleInteractPress(controller, gearDisplay)
     );
+  } else if (!level3) {
+    siltSystem.setFogDensity(0.026);
+    gearDisplay.setFogDensity(0.026);
   }
 
   // Pre-allocated list of non-cave meshes hidden during the cave depth pre-pass

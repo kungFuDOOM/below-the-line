@@ -1,14 +1,17 @@
 import type { DiveController } from '../core/DiveController';
 import type { ThirdPersonCamera } from '../core/ThirdPersonCamera';
 
-const MAX_STICK_RADIUS = 54;
-const STICK_DEADZONE = 0.1;
-const SPRINT_THRESHOLD = 0.94;
+const MAX_STICK_RADIUS = 46;
+const STICK_DEADZONE = 0.06;
+const STICK_FOLLOW_MULT = 1.18;
+const STICK_SCREEN_MARGIN = 20;
+const STICK_ZONE_WIDTH_FRAC = 0.52;
+const STICK_FOLLOW_MAX_X_FRAC = 0.55;
 const TOUCH_LOOK_SENSITIVITY = 0.0027;
 const TOUCH_LOOK_PITCH_SCALE = 0.85;
 const TOUCH_LOOK_DEADZONE_PX = 0.6;
 const TOUCH_LOOK_MAX_JUMP_PX = 120;
-const FLICK_WINDOW_SEC = 0.65;
+const FLICK_WINDOW_SEC = 0.55;
 const LIGHT_LONG_PRESS_MS = 420;
 const WRIST_HOLD_THRESHOLD_MS = 320;
 const MOUSE_SYNTH_ID = -100;
@@ -110,6 +113,8 @@ export class TouchControls {
     // Floating left stick visuals (spawned at left-half touch point)
     this.stickBase = document.createElement('div');
     this.stickBase.className = 'btl-stick-base';
+    this.stickBase.style.width = `${MAX_STICK_RADIUS * 2}px`;
+    this.stickBase.style.height = `${MAX_STICK_RADIUS * 2}px`;
     this.stickNub = document.createElement('div');
     this.stickNub.className = 'btl-stick-nub';
     this.stickBase.appendChild(this.stickNub);
@@ -555,11 +560,10 @@ export class TouchControls {
   }
 
   private beginStick(id: number, clientX: number, clientY: number): void {
-    const pad = MAX_STICK_RADIUS + 14;
     const vw = window.innerWidth;
     const vh = window.innerHeight;
-    const ox = Math.max(pad, Math.min(vw * 0.5 - 12, clientX));
-    const oy = Math.max(pad, Math.min(vh - pad, clientY));
+    const ox = Math.max(STICK_SCREEN_MARGIN, Math.min(vw * STICK_ZONE_WIDTH_FRAC, clientX));
+    const oy = Math.max(STICK_SCREEN_MARGIN, Math.min(vh - STICK_SCREEN_MARGIN, clientY));
 
     this.stickTouchId = id;
     this.stickOriginX = ox;
@@ -567,7 +571,7 @@ export class TouchControls {
     this.prevStickMag = 0;
     this.hasFlickDir = false;
 
-    this.stickBase.style.transform = `translate3d(${ox - MAX_STICK_RADIUS}px, ${oy - MAX_STICK_RADIUS}px, 0)`;
+    this.stickBase.style.transform = `translate3d(${(ox - MAX_STICK_RADIUS).toFixed(1)}px, ${(oy - MAX_STICK_RADIUS).toFixed(1)}px, 0)`;
     this.stickNub.style.transform = 'translate3d(0px, 0px, 0)';
     this.stickBase.classList.add('is-active');
     this.stickBase.classList.remove('is-sprint');
@@ -576,17 +580,40 @@ export class TouchControls {
   }
 
   private updateStick(clientX: number, clientY: number): void {
+    const followRadius = MAX_STICK_RADIUS * STICK_FOLLOW_MULT;
     let dx = clientX - this.stickOriginX;
     let dy = clientY - this.stickOriginY;
-    const rawDist = Math.hypot(dx, dy);
+    let rawDist = Math.hypot(dx, dy);
 
-    if (rawDist > MAX_STICK_RADIUS && rawDist > 1e-4) {
-      const inv = MAX_STICK_RADIUS / rawDist;
-      dx *= inv;
-      dy *= inv;
+    // Dynamic floating-origin follow so reversing direction after a long drag is instant
+    if (rawDist > followRadius && rawDist > 1e-4) {
+      const excess = rawDist - followRadius;
+      const invRaw = 1 / rawDist;
+      const vw = window.innerWidth;
+      const vh = window.innerHeight;
+      this.stickOriginX = Math.max(
+        STICK_SCREEN_MARGIN,
+        Math.min(vw * STICK_FOLLOW_MAX_X_FRAC, this.stickOriginX + dx * invRaw * excess)
+      );
+      this.stickOriginY = Math.max(
+        STICK_SCREEN_MARGIN,
+        Math.min(vh - STICK_SCREEN_MARGIN, this.stickOriginY + dy * invRaw * excess)
+      );
+      this.stickBase.style.transform = `translate3d(${(this.stickOriginX - MAX_STICK_RADIUS).toFixed(1)}px, ${(this.stickOriginY - MAX_STICK_RADIUS).toFixed(1)}px, 0)`;
+      dx = clientX - this.stickOriginX;
+      dy = clientY - this.stickOriginY;
+      rawDist = Math.hypot(dx, dy);
     }
 
-    this.stickNub.style.transform = `translate3d(${dx.toFixed(1)}px, ${dy.toFixed(1)}px, 0)`;
+    let nubX = dx;
+    let nubY = dy;
+    if (rawDist > MAX_STICK_RADIUS && rawDist > 1e-4) {
+      const inv = MAX_STICK_RADIUS / rawDist;
+      nubX *= inv;
+      nubY *= inv;
+    }
+
+    this.stickNub.style.transform = `translate3d(${nubX.toFixed(1)}px, ${nubY.toFixed(1)}px, 0)`;
 
     const normMag = Math.min(1, rawDist / MAX_STICK_RADIUS);
     if (normMag <= STICK_DEADZONE) {
@@ -596,31 +623,26 @@ export class TouchControls {
       return;
     }
 
-    // Smoothly rescale past deadzone so analog swimming ramps cleanly from 0..1
+    // Smooth progressive curve past deadzone: gentle micro-adjustments, clean 100% full push
     const scaledMag = (normMag - STICK_DEADZONE) / (1 - STICK_DEADZONE);
+    const curvedMag = Math.pow(scaledMag, 1.18);
     const invDist = rawDist > 1e-4 ? 1 / rawDist : 0;
-    const dirX = (clientX - this.stickOriginX) * invDist;
-    const dirY = (clientY - this.stickOriginY) * invDist;
+    const dirX = dx * invDist;
+    const dirY = dy * invDist;
 
-    // Right is +X, Forward is -Y on screen
-    const right = dirX * scaledMag;
-    const forward = -dirY * scaledMag;
-    const isSprint = normMag >= SPRINT_THRESHOLD;
+    // Right is +X, Forward is -Y on screen (never trigger panic sprint from normal rim push)
+    const right = dirX * curvedMag;
+    const forward = -dirY * curvedMag;
+    this.stickBase.classList.remove('is-sprint');
 
-    if (isSprint) {
-      this.stickBase.classList.add('is-sprint');
-    } else {
-      this.stickBase.classList.remove('is-sprint');
-    }
-
-    // Detect rapid directional flicks (sharp reversal or sudden outer jab) -> panic flutter-kick
-    if (normMag >= 0.65) {
+    // Reserve panic flutter-kick strictly for rapid deliberate multi-flicks
+    if (normMag >= 0.80) {
       let isFlick = false;
-      if (this.prevStickMag < 0.25) {
+      if (this.prevStickMag < 0.15) {
         isFlick = true;
       } else if (this.hasFlickDir) {
         const dot = dirX * this.prevFlickDirX + dirY * this.prevFlickDirY;
-        if (dot < -0.35) {
+        if (dot < -0.60) {
           isFlick = true;
         }
       }
@@ -638,7 +660,7 @@ export class TouchControls {
     }
 
     this.prevStickMag = normMag;
-    this.controller.setTouchMove(forward, right, isSprint);
+    this.controller.setTouchMove(forward, right, false);
   }
 
   private recordFlick(): void {
@@ -655,7 +677,7 @@ export class TouchControls {
         recentCount++;
       }
     }
-    if (recentCount >= 3) {
+    if (recentCount >= 4) {
       this.controller.triggerTouchPanicFlick();
     }
   }
@@ -724,10 +746,10 @@ export class TouchControls {
     e.preventDefault();
     this.onUnlockAudio();
 
-    const halfWidth = window.innerWidth * 0.5;
+    const stickZoneWidth = window.innerWidth * STICK_ZONE_WIDTH_FRAC;
     for (let i = 0; i < e.changedTouches.length; i++) {
       const t = e.changedTouches[i]!;
-      if (t.clientX < halfWidth) {
+      if (t.clientX < stickZoneWidth) {
         if (this.stickTouchId === null) {
           this.beginStick(t.identifier, t.clientX, t.clientY);
         }
@@ -774,8 +796,8 @@ export class TouchControls {
   private handleCanvasMouseDown(e: MouseEvent): void {
     if (this.hasSeenRealTouch || !this.visible || e.button !== 0) return;
     this.onUnlockAudio();
-    const halfWidth = window.innerWidth * 0.5;
-    if (e.clientX < halfWidth) {
+    const stickZoneWidth = window.innerWidth * STICK_ZONE_WIDTH_FRAC;
+    if (e.clientX < stickZoneWidth) {
       if (this.stickTouchId === null) {
         this.beginStick(MOUSE_SYNTH_ID, e.clientX, e.clientY);
       }

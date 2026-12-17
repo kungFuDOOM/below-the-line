@@ -18,8 +18,8 @@ export const LEVEL2_CONFIG: LevelConfig = {
   name: 'Jiudan North',
   year: 2014,
   location: 'Guangxi, China',
-  fogColor: 0x070a08,
-  fogDensity: 0.34,
+  fogColor: 0x050807,
+  fogDensity: 0.165,
   startDepthMeters: 134.0, // ~440 ft descending beside white guide line
   maxDepthMeters: 170.0,   // 557 ft
   wristDisplayStyle: 'lcd',

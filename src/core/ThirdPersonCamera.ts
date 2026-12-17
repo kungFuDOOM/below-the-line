@@ -235,6 +235,9 @@ export class ThirdPersonCamera {
     pitchSensitivity: number
   ): void {
     this.pendingTouchYaw += deltaX * yawSensitivity;
+    if (this.forcePitch !== null && Math.abs(deltaY) > 0) {
+      this.forcePitch = null;
+    }
     if (this.forcePitch === null) {
       const targetPitch = THREE.MathUtils.clamp(
         this.pitch - this.pendingTouchPitch - deltaY * pitchSensitivity,

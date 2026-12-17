@@ -33,13 +33,13 @@ export const LEVEL1_CONFIG: LevelConfig = {
   year: 1973,
   location: 'Mount Gambier, South Australia',
   fogColor: 0x000000,
-  fogDensity: 0.042,
+  fogDensity: 0.026,
   startDepthMeters: 18,
   maxDepthMeters: 145,
   wristDisplayStyle: 'analog1973',
 };
 
-const FOG_DENSITY = 0.042;
+const FOG_DENSITY = 0.026;
 const CLOUD_CUT_DURATION_SEC = 1.8;
 const TURNAROUND_PSI = 2100;
 
@@ -753,7 +753,7 @@ export class Level1TheShaft {
       domeClearances: domeCutouts,
       uvTileU: 20,
       uvTileV: 24,
-      baseColorHex: 0x4b473e,
+      baseColorHex: 0x646056,
       paleStrataHex: 0x8a8272,
       darkCreviceHex: 0x131616,
       seedOffset: 3.17,

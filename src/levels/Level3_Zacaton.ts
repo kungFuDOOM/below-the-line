@@ -27,7 +27,7 @@ export const LEVEL3_CONFIG: LevelConfig = {
   year: 1994,
   location: 'Tamaulipas, Mexico',
   fogColor: 0x031114,
-  fogDensity: 0.035,
+  fogDensity: 0.022,
   startDepthMeters: 10.4,
   maxDepthMeters: 340,
   wristDisplayStyle: 'lcd',
@@ -2074,8 +2074,8 @@ export class Level3Zacaton {
     // Lerp 0 -> 1 from shallow surface (0m) to 250 ft overhang (76.2m); strictly clamped to 1.0 below 250 ft
     const depthFrac = THREE.MathUtils.clamp(depthM / OVERHANG_DEPTH_M, 0, 1);
 
-    // Fog density: 0.035 near surface -> 0.052 below 250 ft
-    const fogDensity = lerp(0.035, 0.052, depthFrac);
+    // Fog density: 0.022 near surface -> 0.031 below 250 ft
+    const fogDensity = lerp(0.022, 0.031, depthFrac);
 
     // Fog color: deep teal 0x031114 near surface -> exact #000000 below 250 ft
     // In wide VoidDread looking down over 800+ ft of bottomless water (Beat 5), also clamp abyss toward #000000

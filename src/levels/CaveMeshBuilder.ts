@@ -349,8 +349,8 @@ export function createLimestoneMaterial(opts: CaveMaterialOptions = {}): THREE.M
     normalMap,
     normalScale: new THREE.Vector2(opts.normalScale ?? 1.2, opts.normalScale ?? 1.2),
     roughnessMap,
-    roughness: opts.roughness ?? 1.0,
-    metalness: opts.metalness ?? 0.04,
+    roughness: opts.roughness ?? 0.86,
+    metalness: opts.metalness ?? 0.06,
     side: opts.side ?? THREE.FrontSide,
   });
 }
@@ -428,7 +428,7 @@ export function buildLatheChamber(opts: LatheChamberOptions): THREE.BufferGeomet
   const colors = new Float32Array(vertCount * 3);
   const uvs = new Float32Array(vertCount * 2);
 
-  const baseColor = new THREE.Color(opts.baseColorHex ?? 0x4b4840);
+  const baseColor = new THREE.Color(opts.baseColorHex ?? 0x646056);
   const paleStrata = new THREE.Color(opts.paleStrataHex ?? 0x878070);
   const darkCrevice = new THREE.Color(opts.darkCreviceHex ?? 0x141717);
   const tempColor = new THREE.Color();
@@ -603,7 +603,7 @@ export function buildCeilingDome(opts: CeilingDomeOptions): THREE.BufferGeometry
   const colors = new Float32Array(vertCount * 3);
   const uvs = new Float32Array(vertCount * 2);
 
-  const baseColor = new THREE.Color(0x4c4a43);
+  const baseColor = new THREE.Color(0x66635a);
   const paleCalcite = new THREE.Color(0x888476);
   const darkRecess = new THREE.Color(0x16191a);
   const tmpCol = new THREE.Color();
@@ -902,7 +902,7 @@ export function buildDropOffCliff(opts: DropOffCliffOptions): THREE.BufferGeomet
   const colors = new Float32Array(vertCount * 3);
   const uvs = new Float32Array(vertCount * 2);
 
-  const baseColor = new THREE.Color(0x45423a);
+  const baseColor = new THREE.Color(0x5d594f);
   const paleStrata = new THREE.Color(0x7c7666);
   const abyssDark = new THREE.Color(0x0c0e0e);
   const tmpCol = new THREE.Color();

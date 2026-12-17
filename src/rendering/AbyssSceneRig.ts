@@ -3,10 +3,10 @@ import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import type { TorchMode } from '../types';
 import type { DiverRig } from '../character/DiverRig';
 
-const FOG_DENSITY = 0.042;
+const FOG_DENSITY = 0.026;
 const SNOW_COUNT = 3400;
-const BEAM_LENGTH = 26.0;
-const BEAM_ANGLE = 0.42;
+const BEAM_LENGTH = 36.0;
+const BEAM_ANGLE = 0.58;
 
 const TORCH_CONE_VERT = /* glsl */ `
   attribute float aShellWeight;
@@ -251,6 +251,7 @@ export function createTorchBeamCone(
 
 export class AbyssSceneRig {
   public readonly rimLight: THREE.PointLight;
+  public readonly scatterLight: THREE.PointLight;
   public readonly torchLight: THREE.SpotLight;
   public readonly backupLight: THREE.SpotLight;
   public readonly torchConeMesh: THREE.Mesh;
@@ -292,7 +293,8 @@ export class AbyssSceneRig {
   public activeSiltTorchIntensity = 1.0;
 
   // Base intensities stored per torch mode so WristZoom can smoothly dim surroundings
-  private baseTorchIntensity = 840;
+  private baseTorchIntensity = 3400;
+  private baseScatterIntensity = 14.0;
   private baseConeIntensity = 0.18;
   private baseSnowIntensity = 1.65;
   private baseTorchSpill = 1.0;
@@ -308,7 +310,7 @@ export class AbyssSceneRig {
   private readonly lightWorldQuat = new THREE.Quaternion();
   private readonly lightWorldDir = new THREE.Vector3();
   private readonly camForward = new THREE.Vector3();
-  private readonly baseRimColor = new THREE.Color(0x90c2cf);
+  private readonly baseRimColor = new THREE.Color(0x9ed0de);
 
   constructor(scene: THREE.Scene, rig: DiverRig) {
     this.rig = rig;
@@ -317,18 +319,24 @@ export class AbyssSceneRig {
     scene.background = new THREE.Color(0x000000);
     scene.fog = new THREE.FogExp2(0x000000, FOG_DENSITY);
 
-    // 1. Personal rim PointLight (SPEC: intensity 0.35, distance 2.2m) behind/above shoulders
-    // decay = 1.0 lets 0.35 reach twin tanks, shoulders & hood cleanly while staying inside 2.2m
-    this.rimLight = new THREE.PointLight(0x90c2cf, 0.35, 2.2, 1.0);
+    // 1. Personal rim PointLight behind/above shoulders (non-shadow-casting)
+    // Keeps diver body, twin tanks, fins & immediate 2-4m cleanly readable
+    this.rimLight = new THREE.PointLight(0x9ed0de, 1.15, 4.5, 1.0);
     this.rimLight.castShadow = false;
     rig.rimLightMount.add(this.rimLight);
 
+    // 1b. Broad underwater flood/backscatter PointLight (non-shadow-casting, 0 extra draw calls)
+    this.scatterLight = new THREE.PointLight(0x9ec4cc, 14.0, 18.0, 1.35);
+    this.scatterLight.castShadow = false;
+    this.scatterLight.position.set(0, 0.15, -0.6);
+    rig.torchMount.add(this.scatterLight);
+
     // 2. Primary Hand Torch SpotLight (sole shadow-casting light in the scene)
-    this.torchLight = new THREE.SpotLight(0xfff1d6, 1900, 48, BEAM_ANGLE, 0.62, 1.65);
+    this.torchLight = new THREE.SpotLight(0xfff1d6, 3400, 68, BEAM_ANGLE, 0.82, 1.35);
     this.torchLight.castShadow = true;
     this.torchLight.shadow.mapSize.set(1024, 1024);
     this.torchLight.shadow.camera.near = 0.25;
-    this.torchLight.shadow.camera.far = 48.0;
+    this.torchLight.shadow.camera.far = 68.0;
     this.torchLight.shadow.bias = -0.0005;
     this.torchLight.shadow.normalBias = 0.04;
     this.torchLight.shadow.focus = 1.0;
@@ -410,7 +418,7 @@ export class AbyssSceneRig {
       uTorchCosOuter: { value: Math.cos(BEAM_ANGLE + 0.02) },
       uTorchCosInner: { value: Math.cos(BEAM_ANGLE * 0.45) },
       uTorchIntensity: { value: 1.65 },
-      uTorchRange: { value: 36.0 },
+      uTorchRange: { value: 44.0 },
       uFogDensity: { value: FOG_DENSITY },
       uSnowNearColor: { value: new THREE.Color(0xfff4dc) },
       uSnowFarColor: { value: new THREE.Color(0x8ec0c6) },
@@ -442,26 +450,26 @@ export class AbyssSceneRig {
   }
 
   /**
-   * Level 2 (Jiudan North) Rain-Runoff Murk preset (SPEC §8):
-   * FogExp2(0x070a08, 0.34) for ~2m visibility bubble, background clamped to 0x000000,
-   * brownish runoff silt marine snow, zero new lights.
+   * Level 2 (Jiudan North) Rain-Runoff Murk preset:
+   * FogExp2(0x050807, 0.165) for ~6m readable sightline in murky runoff water, background clamped to 0x000000,
+   * brownish runoff silt marine snow, zero extra shadow-casting lights.
    */
   public applyRainMurkPreset(scene: THREE.Scene): void {
     this.isRainMurkPreset = true;
     scene.background = new THREE.Color(0x000000);
-    scene.fog = new THREE.FogExp2(0x070a08, 0.34);
+    scene.fog = new THREE.FogExp2(0x050807, 0.165);
 
     // Murky amber-brown turbidity cone & suspended brownish rain-runoff silt motes
-    this.torchConeUniforms.uFogDensity.value = 0.28;
+    this.torchConeUniforms.uFogDensity.value = 0.155;
     this.torchConeUniforms.uColorNear.value.setHex(0xffe4ad);
     this.torchConeUniforms.uColorFar.value.setHex(0x52452a);
 
-    this.snowUniforms.uFogDensity.value = 0.34;
-    this.snowUniforms.uBoxScale.value = 0.56;
+    this.snowUniforms.uFogDensity.value = 0.165;
+    this.snowUniforms.uBoxScale.value = 0.72;
     this.snowUniforms.uSnowNearColor.value.setHex(0xcfb17b);
     this.snowUniforms.uSnowFarColor.value.setHex(0x5c4a2e);
 
-    // Slightly warmer murky beam scatter on the existing diver SpotLight (no new lights)
+    // Slightly warmer murky beam scatter on the existing diver SpotLight (no new shadow lights)
     this.torchLight.color.setHex(0xffebd0);
     this.baseRimColor.setHex(0x8ea69a);
     this.setTorchMode(this.torchMode);
@@ -478,11 +486,12 @@ export class AbyssSceneRig {
       this.lastPrimaryMode = mode;
     }
 
-    const murkAngle = this.isRainMurkPreset ? 0.58 : BEAM_ANGLE;
+    const murkAngle = this.isRainMurkPreset ? 0.68 : BEAM_ANGLE;
 
     switch (mode) {
       case 'high':
-        this.baseTorchIntensity = this.isRainMurkPreset ? 1050 : 1850;
+        this.baseTorchIntensity = this.isRainMurkPreset ? 2200 : 3400;
+        this.baseScatterIntensity = this.isRainMurkPreset ? 11.0 : 14.0;
         this.baseConeIntensity = this.isRainMurkPreset ? 0.24 : 0.18;
         this.baseSnowIntensity = this.isRainMurkPreset ? 1.55 : 1.95;
         this.baseTorchSpill = 1.0;
@@ -491,9 +500,12 @@ export class AbyssSceneRig {
         this.activeTorchCosAngle = Math.cos(murkAngle);
 
         this.torchLight.intensity = this.baseTorchIntensity;
-        this.torchLight.distance = this.isRainMurkPreset ? 16 : 48;
+        this.torchLight.distance = this.isRainMurkPreset ? 28 : 68;
+        this.torchLight.decay = 1.35;
         this.torchLight.angle = murkAngle;
-        this.torchLight.penumbra = this.isRainMurkPreset ? 0.86 : 0.78;
+        this.torchLight.penumbra = this.isRainMurkPreset ? 0.88 : 0.82;
+        this.torchLight.shadow.camera.far = 68.0;
+        this.scatterLight.intensity = this.baseScatterIntensity;
         this.backupLight.intensity = 0;
         this.backupLight.visible = false;
 
@@ -506,12 +518,13 @@ export class AbyssSceneRig {
         this.snowUniforms.uTorchCosOuter.value = Math.cos(murkAngle * (this.isRainMurkPreset ? 0.94 : 0.92));
         this.snowUniforms.uTorchCosInner.value = Math.cos(murkAngle * 0.42);
         this.snowUniforms.uTorchIntensity.value = this.baseSnowIntensity;
-        this.snowUniforms.uTorchRange.value = this.isRainMurkPreset ? 12.0 : 34.0;
+        this.snowUniforms.uTorchRange.value = this.isRainMurkPreset ? 20.0 : 44.0;
         break;
 
       case 'low': {
         const lowAngle = murkAngle * 0.84;
-        this.baseTorchIntensity = this.isRainMurkPreset ? 280 : 360;
+        this.baseTorchIntensity = this.isRainMurkPreset ? 680 : 950;
+        this.baseScatterIntensity = 5.5;
         this.baseConeIntensity = this.isRainMurkPreset ? 0.08 : 0.055;
         this.baseSnowIntensity = 0.60;
         this.baseTorchSpill = 0.32;
@@ -520,9 +533,11 @@ export class AbyssSceneRig {
         this.activeTorchCosAngle = Math.cos(lowAngle);
 
         this.torchLight.intensity = this.baseTorchIntensity;
-        this.torchLight.distance = this.isRainMurkPreset ? 12 : 26;
+        this.torchLight.distance = this.isRainMurkPreset ? 18 : 38;
+        this.torchLight.decay = 1.35;
         this.torchLight.angle = lowAngle;
-        this.torchLight.penumbra = 0.90;
+        this.torchLight.penumbra = 0.88;
+        this.scatterLight.intensity = this.baseScatterIntensity;
         this.backupLight.intensity = 0;
         this.backupLight.visible = false;
 
@@ -535,12 +550,13 @@ export class AbyssSceneRig {
         this.snowUniforms.uTorchCosOuter.value = Math.cos(lowAngle);
         this.snowUniforms.uTorchCosInner.value = Math.cos(lowAngle * 0.48);
         this.snowUniforms.uTorchIntensity.value = this.baseSnowIntensity;
-        this.snowUniforms.uTorchRange.value = this.isRainMurkPreset ? 9.0 : 22.0;
+        this.snowUniforms.uTorchRange.value = this.isRainMurkPreset ? 14.0 : 28.0;
         break;
       }
 
       case 'off':
         this.baseTorchIntensity = 0;
+        this.baseScatterIntensity = 0.6;
         this.baseConeIntensity = 0;
         this.baseSnowIntensity = 0;
         this.baseTorchSpill = 0;
@@ -549,6 +565,7 @@ export class AbyssSceneRig {
         this.activeTorchCosAngle = Math.cos(BEAM_ANGLE);
 
         this.torchLight.intensity = 0;
+        this.scatterLight.intensity = this.baseScatterIntensity;
         this.backupLight.intensity = 0;
         this.backupLight.visible = false;
 
@@ -563,18 +580,21 @@ export class AbyssSceneRig {
 
       case 'backup':
         this.baseTorchIntensity = 0;
+        this.baseScatterIntensity = 4.0;
         this.baseConeIntensity = 0;
         this.baseSnowIntensity = 0.55;
         this.baseTorchSpill = 0.16;
         this.baseSiltIntensity = 0.34;
         this.baseLensEmissive = 0.0;
-        this.activeTorchCosAngle = Math.cos(0.56);
+        this.activeTorchCosAngle = Math.cos(0.66);
 
         this.torchLight.intensity = 0;
-        this.backupLight.intensity = 78;
-        this.backupLight.distance = 20;
-        this.backupLight.angle = 0.56;
-        this.backupLight.decay = 1.85;
+        this.scatterLight.intensity = this.baseScatterIntensity;
+        this.backupLight.intensity = 260;
+        this.backupLight.distance = 28;
+        this.backupLight.angle = 0.66;
+        this.backupLight.penumbra = 0.88;
+        this.backupLight.decay = 1.45;
         this.backupLight.visible = true;
 
         this.torchConeUniforms.uIntensity.value = 0;
@@ -583,10 +603,10 @@ export class AbyssSceneRig {
         this.rig.torchLensMaterial.emissiveIntensity = 0.0;
         this.rig.backupLensMaterial.emissiveIntensity = 2.0;
 
-        this.snowUniforms.uTorchCosOuter.value = Math.cos(0.52);
-        this.snowUniforms.uTorchCosInner.value = Math.cos(0.24);
+        this.snowUniforms.uTorchCosOuter.value = Math.cos(0.62);
+        this.snowUniforms.uTorchCosInner.value = Math.cos(0.30);
         this.snowUniforms.uTorchIntensity.value = this.baseSnowIntensity;
-        this.snowUniforms.uTorchRange.value = 14.0;
+        this.snowUniforms.uTorchRange.value = 20.0;
         break;
     }
   }
@@ -648,7 +668,7 @@ export class AbyssSceneRig {
     const isRedAlarm = ledColor.r > 0.65 && ledColor.g < 0.25;
     const tintMix = isRedAlarm ? THREE.MathUtils.lerp(0.36, 0.74, THREE.MathUtils.clamp((ledPulse - 0.5) / 1.5, 0, 1)) : 0.34;
     this.rimLight.color.copy(this.baseRimColor).lerp(ledColor, tintMix);
-    this.rimLight.intensity = 0.35 * THREE.MathUtils.clamp(ledPulse, 0.45, 1.15);
+    this.rimLight.intensity = 1.15 * THREE.MathUtils.clamp(ledPulse, 0.45, 1.15);
 
     // During WristZoom, dim (not black out) the surrounding torch & snow while boosting wrist console spill
     const surroundDim = THREE.MathUtils.lerp(1.0, 0.44, wristBlend);
@@ -659,6 +679,8 @@ export class AbyssSceneRig {
           ? 0.0
           : this.externalTorchMultiplier;
     this.torchLight.intensity = this.baseTorchIntensity * surroundDim * primaryMult;
+    const scatterMult = this.torchMode === 'off' ? 1.0 : primaryMult;
+    this.scatterLight.intensity = this.baseScatterIntensity * surroundDim * scatterMult;
     this.torchConeUniforms.uIntensity.value = this.baseConeIntensity * surroundDim * primaryMult;
     this.torchConeUniforms.uTime.value = elapsedSec;
     this.rig.torchLensMaterial.emissiveIntensity = this.baseLensEmissive * primaryMult;

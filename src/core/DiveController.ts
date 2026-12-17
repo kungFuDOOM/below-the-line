@@ -15,10 +15,10 @@ const METERS_TO_FEET = 3.28084;
 const NEUTRAL_VOL = 1.0;
 const BUOYANCY_GAIN = 2.6;
 const DRAG_COEFF = 1.35;
-const FROG_THRUST = 3.1;
+const FROG_THRUST = 4.2;
 const PANIC_THRUST = 5.3;
-const STRAFE_MULT = 0.72;
-const BACK_MULT = 0.65;
+const STRAFE_MULT = 0.86;
+const BACK_MULT = 0.78;
 const MIN_DEPTH_Y = -1.2;
 
 export class DiveController {
@@ -338,12 +338,14 @@ export class DiveController {
 
     // BCD inflate (Space / touch UP) / deflate (Ctrl / touch DN) — disabled when limp/unconscious
     this.isInflatingBcd = false;
+    let manualBcdHeld = false;
     if (!isLimp) {
       const inflateHeld = this.keysDown.has('Space') || this.touchBcdInflate;
       const deflateHeld =
         this.keysDown.has('ControlLeft') ||
         this.keysDown.has('ControlRight') ||
         this.touchBcdDeflate;
+      manualBcdHeld = inflateHeld || deflateHeld;
 
       if (inflateHeld && !deflateHeld && this.tank.psi > 0) {
         // Scuba power inflator injects ambient-pressure air from the tank
@@ -443,6 +445,15 @@ export class DiveController {
       this.velocity.multiplyScalar(Math.max(0, 1 - 1.4 * dt));
     }
 
+    // Gently auto-equalize BCD toward neutral when swimming vertically via 3D camera pitch
+    // without manual UP/DN (Space/Ctrl) input so Boyle's Law depth changes don't fight 3D steering
+    if (this.isMoving && !isLimp && !manualBcdHeld && Math.abs(this.aimDir.y * fwd) > 0.04) {
+      const targetNeutralVol = NEUTRAL_VOL * ambientAta;
+      const eqAlpha = 1 - Math.exp(-1.8 * dt);
+      this.bcdAirVolume += (targetNeutralVol - this.bcdAirVolume) * eqAlpha;
+      this.bcdAirVolume = Math.max(0.0, Math.min(60.0, this.bcdAirVolume));
+    }
+
     // --- Boyle's Law Buoyancy & Quadratic Drag (exact SPEC section 5) ---
     const effectiveBcdVol = this.bcdAirVolume / ambientAta; // Boyle's Law compression
     let buoyancyAccel = Math.max(
@@ -460,8 +471,9 @@ export class DiveController {
       this.velocity,
       -DRAG_COEFF * this.inertiaLinearDragMult * speed * dt
     );
-    // Tiny linear viscous water damping so zero-speed stillness settles cleanly
-    this.velocity.multiplyScalar(Math.max(0, 1 - 0.18 * this.inertiaLinearDragMult * dt));
+    // Firmer viscous water stop damping when releasing movement input so diver stops cleanly without wall drift
+    const stopDamp = !this.isMoving && !isLimp ? 1.65 : 0.18;
+    this.velocity.multiplyScalar(Math.max(0, 1 - stopDamp * this.inertiaLinearDragMult * dt));
 
     // Integrate position
     this.position.addScaledVector(this.velocity, dt);
