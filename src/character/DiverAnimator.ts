@@ -9,7 +9,10 @@ import type { DiverRig } from './DiverRig';
 // orientation; the torch aims at a world-space target and head/torso aim is body-relative).
 const VISUAL_TRIM_PITCH = 0.22; // ~12.6 deg head-up
 // Extra downward hang of the thighs at the hip in hover / frog (knees stay softly bent).
-const LEG_HANG = 0.16;
+const LEG_HANG = 0.34;
+// Rest head lift for the sculpted model (its neutral head faces forward-down): in trim a cave diver
+// looks ahead, so the masked face lifts toward the line of travel without the hood touching the valves.
+const HEAD_REST_LIFT = 0.55;
 
 export class DiverAnimator {
   private readonly rig: DiverRig;
@@ -194,8 +197,8 @@ export class DiverAnimator {
 
     // Head looks directly toward aim (or pitches down into abyss in VoidDread; glances left at console in WristZoom)
     const headPitch = THREE.MathUtils.lerp(
-      THREE.MathUtils.clamp(aimPitch * 0.65 + 0.08, -0.75, 0.55),
-      0.04,
+      THREE.MathUtils.clamp(aimPitch * 0.65 + 0.08 + HEAD_REST_LIFT, -0.40, 0.72),
+      0.04 + HEAD_REST_LIFT,
       this.wristWeight
     );
     const headYaw = THREE.MathUtils.lerp(aimYaw * 0.55, 0.2, this.wristWeight);

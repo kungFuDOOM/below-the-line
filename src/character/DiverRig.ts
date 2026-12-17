@@ -1,17 +1,8 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import diverModelUrl from '../assets/models/cave_diver.glb?url';
 import { getSharedDiverTextures } from './DiverTextures';
-
-type SkinWeightFn = (
-  x: number,
-  y: number,
-  z: number
-) => [number, number, number, number, number, number, number, number];
-
-function smoothstep(edge0: number, edge1: number, x: number): number {
-  const t = Math.max(0, Math.min(1, (x - edge0) / (edge1 - edge0)));
-  return t * t * (3 - 2 * t);
-}
 
 function bakeGeo(
   geo: THREE.BufferGeometry,
@@ -60,51 +51,6 @@ function bakeGeo(
   return nonIndexed;
 }
 
-/**
- * Bakes geometry into DiverRoot bind-pose space and populates normalized
- * skinIndex/skinWeight attributes for continuous joint-blended SkinnedMesh deformation.
- */
-function bakeSkinnedPart(
-  geo: THREE.BufferGeometry,
-  weightFn: SkinWeightFn,
-  pos?: [number, number, number],
-  rot?: [number, number, number],
-  scale?: [number, number, number],
-  uvScale?: [number, number],
-  rimBoostFn?: (x: number, y: number, z: number) => number
-): THREE.BufferGeometry {
-  const baked = bakeGeo(geo, pos, rot, scale, uvScale);
-  const posAttr = baked.getAttribute('position') as THREE.BufferAttribute;
-  const count = posAttr.count;
-
-  const skinIndices = new Uint16Array(count * 4);
-  const skinWeights = new Float32Array(count * 4);
-  const rimBoost = new Float32Array(count);
-
-  for (let i = 0; i < count; i++) {
-    const x = posAttr.getX(i);
-    const y = posAttr.getY(i);
-    const z = posAttr.getZ(i);
-    const [i0, i1, i2, i3, w0, w1, w2, w3] = weightFn(x, y, z);
-    const wSum = w0 + w1 + w2 + w3 || 1;
-    const o = i * 4;
-    skinIndices[o] = i0;
-    skinIndices[o + 1] = i1;
-    skinIndices[o + 2] = i2;
-    skinIndices[o + 3] = i3;
-    skinWeights[o] = w0 / wSum;
-    skinWeights[o + 1] = w1 / wSum;
-    skinWeights[o + 2] = w2 / wSum;
-    skinWeights[o + 3] = w3 / wSum;
-    rimBoost[i] = rimBoostFn ? rimBoostFn(x, y, z) : 0;
-  }
-
-  baked.setAttribute('skinIndex', new THREE.Uint16BufferAttribute(skinIndices, 4));
-  baked.setAttribute('skinWeight', new THREE.Float32BufferAttribute(skinWeights, 4));
-  baked.setAttribute('aRimBoost', new THREE.Float32BufferAttribute(rimBoost, 1));
-  return baked;
-}
-
 function mergeParts(parts: THREE.BufferGeometry[]): THREE.BufferGeometry {
   const merged = mergeGeometries(parts, false);
   for (let i = 0; i < parts.length; i++) {
@@ -114,118 +60,6 @@ function mergeParts(parts: THREE.BufferGeometry[]): THREE.BufferGeometry {
     throw new Error('Failed to merge diver geometry parts');
   }
   return merged;
-}
-
-interface LoftRing {
-  z: number;
-  rx: number;
-  ry: number;
-  cx?: number;
-  cy?: number;
-  /** Optional dorsal (+Y) scale factor for sculpting chest/back/calf/palm profiles */
-  topScale?: number;
-  /** Optional ventral (-Y) scale factor */
-  botScale?: number;
-}
-
-/**
- * Builds a smooth watertight anatomical lofted tube along the Z axis with
- * elliptical/sculpted cross-sections, verified outward winding, stitched seam normals,
- * and continuous arc-length UVs.
- */
-function buildLoftedTube(
-  rings: LoftRing[],
-  radialSegs = 16,
-  uvTileU = 1.0,
-  uvTileV = 1.0
-): THREE.BufferGeometry {
-  const ringCount = rings.length;
-  const cols = radialSegs + 1;
-  const vertCount = ringCount * cols;
-
-  const positions = new Float32Array(vertCount * 3);
-  const uvs = new Float32Array(vertCount * 2);
-
-  // Compute cumulative arc length along center spine for distortion-free V coords
-  const arcLens = new Float32Array(ringCount);
-  let totalLen = 0;
-  for (let i = 1; i < ringCount; i++) {
-    const a = rings[i - 1]!;
-    const b = rings[i]!;
-    const dz = b.z - a.z;
-    const dx = (b.cx ?? 0) - (a.cx ?? 0);
-    const dy = (b.cy ?? 0) - (a.cy ?? 0);
-    totalLen += Math.hypot(dx, dy, dz);
-    arcLens[i] = totalLen;
-  }
-  const invLen = totalLen > 1e-5 ? 1 / totalLen : 1;
-
-  for (let r = 0; r < ringCount; r++) {
-    const ring = rings[r]!;
-    const cx = ring.cx ?? 0;
-    const cy = ring.cy ?? 0;
-    const topS = ring.topScale ?? 1.0;
-    const botS = ring.botScale ?? 1.0;
-    const v = arcLens[r]! * invLen * uvTileV;
-
-    for (let c = 0; c < cols; c++) {
-      const frac = c / radialSegs;
-      const theta = c === radialSegs ? 0 : frac * Math.PI * 2;
-      const cosT = Math.cos(theta);
-      const sinT = Math.sin(theta);
-
-      const yMult = sinT >= 0 ? topS : botS;
-      const px = cx + cosT * ring.rx;
-      const py = cy + sinT * ring.ry * yMult;
-      const pz = ring.z;
-
-      const idx = r * cols + c;
-      positions[idx * 3] = px;
-      positions[idx * 3 + 1] = py;
-      positions[idx * 3 + 2] = pz;
-      uvs[idx * 2] = frac * uvTileU;
-      uvs[idx * 2 + 1] = v;
-    }
-  }
-
-  // Ensure outward-facing triangle winding regardless of whether Z increases or decreases
-  const zIncreasing = rings[ringCount - 1]!.z >= rings[0]!.z;
-  const indices: number[] = [];
-  for (let r = 0; r < ringCount - 1; r++) {
-    for (let c = 0; c < radialSegs; c++) {
-      const a = r * cols + c;
-      const b = (r + 1) * cols + c;
-      const cIdx = r * cols + (c + 1);
-      const d = (r + 1) * cols + (c + 1);
-      if (zIncreasing) {
-        indices.push(a, cIdx, b, b, cIdx, d);
-      } else {
-        indices.push(a, b, cIdx, b, d, cIdx);
-      }
-    }
-  }
-
-  const geo = new THREE.BufferGeometry();
-  geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
-  geo.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
-  geo.setIndex(indices);
-  geo.computeVertexNormals();
-
-  // Stitch normals smoothly across the radial seam
-  const normalAttr = geo.getAttribute('normal') as THREE.BufferAttribute;
-  for (let r = 0; r < ringCount; r++) {
-    const i0 = r * cols;
-    const i1 = r * cols + radialSegs;
-    const nx = normalAttr.getX(i0) + normalAttr.getX(i1);
-    const ny = normalAttr.getY(i0) + normalAttr.getY(i1);
-    const nz = normalAttr.getZ(i0) + normalAttr.getZ(i1);
-    const len = Math.hypot(nx, ny, nz) || 1;
-    normalAttr.setXYZ(i0, nx / len, ny / len, nz / len);
-    normalAttr.setXYZ(i1, nx / len, ny / len, nz / len);
-  }
-  normalAttr.needsUpdate = true;
-
-  return geo;
 }
 
 /**
@@ -271,496 +105,6 @@ function buildBeveledBlock(
   geo.translate(0, -innerH * 0.5, 0);
   geo.computeVertexNormals();
   return geo;
-}
-
-/**
- * Builds a flat curved webbing strap along a 3D CatmullRomCurve3.
- */
-function buildWebbingStrap(
-  points: THREE.Vector3[],
-  width: number,
-  thickness: number,
-  segs = 18,
-  upHint?: THREE.Vector3
-): THREE.BufferGeometry {
-  const curve = new THREE.CatmullRomCurve3(points);
-  const frames = curve.computeFrenetFrames(segs, false);
-  const halfW = width * 0.5;
-  const halfT = thickness * 0.5;
-
-  const profile: [number, number][] = [
-    [-halfW, -halfT * 0.65],
-    [-halfW * 0.85, -halfT],
-    [halfW * 0.85, -halfT],
-    [halfW, -halfT * 0.65],
-    [halfW, halfT * 0.65],
-    [halfW * 0.85, halfT],
-    [-halfW * 0.85, halfT],
-    [-halfW, halfT * 0.65],
-  ];
-  const pCount = profile.length;
-  const cols = pCount + 1;
-  const rows = segs + 1;
-
-  const positions = new Float32Array(rows * cols * 3);
-  const uvs = new Float32Array(rows * cols * 2);
-
-  const p = new THREE.Vector3();
-  const tang = new THREE.Vector3();
-  const side = new THREE.Vector3();
-  const norm = new THREE.Vector3();
-  const fallbackUp = upHint ? upHint.clone().normalize() : new THREE.Vector3(0, 1, 0);
-
-  for (let r = 0; r < rows; r++) {
-    const t = r / segs;
-    curve.getPointAt(t, p);
-    tang.copy(frames.tangents[r]!);
-
-    side.crossVectors(fallbackUp, tang);
-    if (side.lengthSq() < 1e-4) {
-      side.set(1, 0, 0).cross(tang);
-    }
-    side.normalize();
-    norm.crossVectors(tang, side).normalize();
-
-    for (let c = 0; c < cols; c++) {
-      const [sx, sy] = profile[c % pCount]!;
-      const idx = r * cols + c;
-      positions[idx * 3] = p.x + side.x * sx + norm.x * sy;
-      positions[idx * 3 + 1] = p.y + side.y * sx + norm.y * sy;
-      positions[idx * 3 + 2] = p.z + side.z * sx + norm.z * sy;
-      uvs[idx * 2] = (c / pCount) * 0.6;
-      uvs[idx * 2 + 1] = t * 4.5;
-    }
-  }
-
-  // With (side, norm, tang) right-handed (tang x side = norm -> side x norm = tang):
-  // c advances CCW in (side, norm) plane, r advances along +tang, so outward winding is (a, cIdx, b)
-  const indices: number[] = [];
-  for (let r = 0; r < segs; r++) {
-    for (let c = 0; c < pCount; c++) {
-      const a = r * cols + c;
-      const b = (r + 1) * cols + c;
-      const cIdx = r * cols + (c + 1);
-      const d = (r + 1) * cols + (c + 1);
-      indices.push(a, cIdx, b, b, cIdx, d);
-    }
-  }
-
-  const geo = new THREE.BufferGeometry();
-  geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
-  geo.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
-  geo.setIndex(indices);
-  geo.computeVertexNormals();
-  return geo;
-}
-
-/**
- * Builds a corrugated BCD inflator hose along a CatmullRomCurve3.
- */
-function buildCorrugatedHose(
-  points: THREE.Vector3[],
-  tubularSegs: number,
-  radius: number,
-  radialSegs: number,
-  corrugationAmp: number,
-  corrugationCycles: number
-): THREE.BufferGeometry {
-  const curve = new THREE.CatmullRomCurve3(points);
-  const tube = new THREE.TubeGeometry(curve, tubularSegs, radius, radialSegs, false);
-  const pos = tube.getAttribute('position') as THREE.BufferAttribute;
-  const uv = tube.getAttribute('uv') as THREE.BufferAttribute;
-  const center = new THREE.Vector3();
-  const v = new THREE.Vector3();
-
-  for (let i = 0; i < pos.count; i++) {
-    const t = uv.getX(i);
-    curve.getPointAt(Math.max(0, Math.min(1, t)), center);
-    v.fromBufferAttribute(pos, i).sub(center);
-    const endFade = Math.min(1, t * 8) * Math.min(1, (1 - t) * 8);
-    const rib = 1.0 + Math.sin(t * Math.PI * 2 * corrugationCycles) * corrugationAmp * endFade;
-    v.multiplyScalar(rib).add(center);
-    pos.setXYZ(i, v.x, v.y, v.z);
-  }
-  pos.needsUpdate = true;
-  tube.computeVertexNormals();
-  return tube;
-}
-
-/** Uniform scale of the hooded head bone (hood, mask, strap, regulator, backup light). */
-const HEAD_SCALE = 1.3;
-
-/** Twin-set cylinder radius (~11cm diameter slim steel cylinder at this rig's body scale). */
-const TANK_R = 0.056;
-/** Lathe-local end of the straight barrel / start of the shallow bottom dome (toward the hips). */
-const TANK_BARREL_END = 0.390;
-/** Height of the rounded bottom dome (~0.8R: reads as a rounded steel end, not a flat cap). */
-const TANK_DOME_H = 0.046;
-/** Lathe-local tip of the threaded valve neck (toward the head, just past the shoulders). */
-const TANK_NECK_TOP = -0.352;
-
-/**
- * Builds one complete long, slim steel scuba cylinder via LatheGeometry
- * (lathe -Y -> head/valve -Z above the shoulders; lathe +Y -> bottom over the hips, +Z):
- * threaded neck boss -> short tapered shoulder -> long straight barrel -> shallow domed bottom.
- * ~0.78m long x 0.112m diameter (~7:1) so it reads as a long cylinder even when foreshortened
- * by the chase camera, not a canister.
- */
-function buildSteelTankLathe(): THREE.BufferGeometry {
-  const R = TANK_R;
-  const pts: THREE.Vector2[] = [];
-
-  // Narrow threaded valve neck boss (-0.352..-0.320)
-  pts.push(new THREE.Vector2(0.001, TANK_NECK_TOP));
-  pts.push(new THREE.Vector2(0.0160, TANK_NECK_TOP));
-  pts.push(new THREE.Vector2(0.0170, -0.326));
-  pts.push(new THREE.Vector2(0.0190, -0.320));
-
-  // Short tapered steel scuba shoulder (-0.320..-0.250)
-  const shoulderSteps = 10;
-  for (let i = 1; i <= shoulderSteps; i++) {
-    const u = i / shoulderSteps;
-    const ang = u * Math.PI * 0.5;
-    const r = 0.0190 + (R - 0.0190) * Math.sin(ang);
-    const y = -0.320 + 0.070 * (1.0 - Math.cos(ang));
-    pts.push(new THREE.Vector2(r, y));
-  }
-
-  // Long straight cylindrical barrel (-0.250..+0.390): shoulders down onto the hips
-  pts.push(new THREE.Vector2(R, -0.160));
-  pts.push(new THREE.Vector2(R, -0.060));
-  pts.push(new THREE.Vector2(R, 0.040));
-  pts.push(new THREE.Vector2(R, 0.140));
-  pts.push(new THREE.Vector2(R, 0.240));
-  pts.push(new THREE.Vector2(R, 0.320));
-  pts.push(new THREE.Vector2(R, TANK_BARREL_END));
-
-  // Shallow elliptical bottom dome: gives the end a soft top-lit gradient (reads as a rounded
-  // steel end, not a flat black disc) while staying low so it doesn't dominate the silhouette
-  const domeSteps = 7;
-  for (let i = 1; i <= domeSteps; i++) {
-    const ang = (i / domeSteps) * Math.PI * 0.5;
-    const r = i === domeSteps ? 0.001 : R * Math.cos(ang);
-    pts.push(new THREE.Vector2(r, TANK_BARREL_END + TANK_DOME_H * Math.sin(ang)));
-  }
-
-  const lathe = new THREE.LatheGeometry(pts, 32);
-  lathe.computeVertexNormals();
-  return lathe;
-}
-
-/**
- * Builds a flat-profile beveled stainless tank band encircling a cylinder (R = TANK_R).
- */
-function buildTankBandLathe(): THREE.BufferGeometry {
-  const rIn = TANK_R - 0.0010;
-  const rOut = TANK_R + 0.0062;
-  const halfW = 0.017;
-  const bev = 0.0028;
-  const pts: THREE.Vector2[] = [
-    new THREE.Vector2(rIn, -halfW),
-    new THREE.Vector2(rOut - bev * 0.7, -halfW),
-    new THREE.Vector2(rOut, -halfW + bev),
-    new THREE.Vector2(rOut, halfW - bev),
-    new THREE.Vector2(rOut - bev * 0.7, halfW),
-    new THREE.Vector2(rIn, halfW),
-  ];
-  const lathe = new THREE.LatheGeometry(pts, 32);
-  lathe.computeVertexNormals();
-  return lathe;
-}
-
-/**
- * Builds one smooth anatomical neoprene-gloved finger/thumb along -Z with subtle knuckle
- * contour, gentle underwater curl, and a true multi-ring hemispherical rounded fingertip
- * (no sharp conical points or flat facets).
- */
-function buildRoundedDigit(
-  basePos: [number, number, number],
-  length: number,
-  baseRadius: number,
-  tipRadius: number,
-  yawRad: number,
-  curlPitchRad: number,
-  radialSegs = 14
-): THREE.BufferGeometry {
-  const shaftSegs = 7;
-  const domeSteps = 4;
-  const shaftLen = Math.max(0.012, length - tipRadius * 1.05);
-  const rings: LoftRing[] = [];
-
-  // Root anchor tucked slightly inside the palm so finger emerges seamlessly
-  rings.push({
-    z: 0.010,
-    rx: baseRadius * 1.12,
-    ry: baseRadius * 1.04,
-    cx: -Math.sin(yawRad) * 0.008,
-    cy: 0.001,
-  });
-
-  for (let i = 0; i <= shaftSegs; i++) {
-    const u = i / shaftSegs;
-    const z = -u * shaftLen;
-    // Subtle anatomical MCP & PIP knuckle fullness in plush 5mm neoprene
-    const knuckle = Math.exp(-Math.pow((u - 0.08) * 4.5, 2)) * 0.06
-      + Math.exp(-Math.pow((u - 0.48) * 5.2, 2)) * 0.04;
-    const r = THREE.MathUtils.lerp(baseRadius, tipRadius, Math.pow(u, 0.82)) * (1.0 + knuckle);
-    const fracLen = (u * shaftLen) / length;
-    const cy = -Math.pow(fracLen, 1.75) * Math.sin(curlPitchRad) * length * 0.65;
-    const cx = Math.sin(yawRad) * u * shaftLen;
-    rings.push({ z, rx: r, ry: r * 0.94, cx, cy });
-  }
-
-  // Smooth 4-ring hemispherical dome cap for plush rounded gloved fingertips
-  const tipStartCx = Math.sin(yawRad) * shaftLen;
-  const tipStartFrac = shaftLen / length;
-  const tipStartCy = -Math.pow(tipStartFrac, 1.75) * Math.sin(curlPitchRad) * length * 0.65;
-  const tipSlopeY = -1.75 * Math.pow(tipStartFrac, 0.75) * Math.sin(curlPitchRad) * 0.65;
-
-  for (let k = 1; k <= domeSteps; k++) {
-    const ang = (k / domeSteps) * Math.PI * 0.5;
-    const cosA = Math.cos(ang);
-    const sinA = Math.sin(ang);
-    const dz = sinA * tipRadius * 1.05;
-    const r = k === domeSteps ? 0.0007 : tipRadius * cosA;
-    rings.push({
-      z: -shaftLen - dz,
-      rx: r,
-      ry: r * 0.94,
-      cx: tipStartCx + Math.sin(yawRad) * dz,
-      cy: tipStartCy + tipSlopeY * dz,
-    });
-  }
-
-  const geo = buildLoftedTube(rings, radialSegs, 0.45, 0.45);
-  return bakeGeo(geo, basePos);
-}
-
-/**
- * Shared outer-edge blade contour for long, sleek, tapered split jet fins (z = 0.22..0.72).
- */
-function finBladeOuterX(u: number): number {
-  // Sleek gentle swell peaking at ~42% blade length, tapering gracefully into a smooth rounded hydrofoil tip
-  const swell = Math.sin(Math.pow(u, 0.74) * Math.PI * 0.88);
-  const midTaper = Math.pow(Math.max(0, (u - 0.50) / 0.50), 1.55);
-  const baseOuter = 0.072 + swell * 0.027 - midTaper * 0.024;
-  if (u <= 0.88) return baseOuter;
-  const k = (u - 0.88) / 0.12;
-  const tipArc = Math.sqrt(Math.max(0, 1.0 - k * k));
-  const tipCenter = 0.049;
-  return THREE.MathUtils.lerp(tipCenter + 0.004, baseOuter, tipArc);
-}
-
-/**
- * Shared inner split-channel contour (clearly visible ~4.5cm center split running ~75% of blade).
- */
-function finBladeInnerX(u: number): number {
-  const splitOpen = Math.sin(Math.min(1, u * 2.1) * Math.PI * 0.5);
-  const baseInner = 0.004 + splitOpen * 0.020 + u * 0.005;
-  if (u <= 0.88) return baseInner;
-  const k = (u - 0.88) / 0.12;
-  const tipArc = Math.sqrt(Math.max(0, 1.0 - k * k));
-  const tipCenter = 0.049;
-  return THREE.MathUtils.lerp(tipCenter - 0.004, baseInner, tipArc);
-}
-
-/**
- * Subtle longitudinal hydrodynamic camber arch along blade (+Z).
- */
-function finBladeCamberY(u: number): number {
-  return -0.004 - 0.012 * Math.sin(u * Math.PI * 0.86) + 0.008 * Math.pow(u, 2.2);
-}
-
-/**
- * Builds one sleek 3D hydrofoil split jet-fin half (side = -1 left half, +1 right half)
- * with sculpted dorsal spine ridge, concave scoop underside, visible center split channel,
- * tapered thickness, and verified outward winding (including closed rounded tip).
- */
-function buildSplitBladeHalf(side: -1 | 1): THREE.BufferGeometry {
-  const segsZ = 16;
-  const zStart = 0.22;
-  const zEnd = 0.72;
-
-  // 8-point sculpted airfoil cross-section around blade half (clockwise in XY when viewed from -Z,
-  // giving verified outward +Y top normals and -Y bottom normals when extruded along +Z):
-  // 0: left edge, 1: left-top, 2: center-ridge-top, 3: right-top,
-  // 4: right edge, 5: right-bot, 6: center-bot, 7: left-bot
-  const profPts = 8;
-  const cols = profPts + 1;
-  const rows = segsZ + 1;
-  const positions = new Float32Array(rows * cols * 3);
-  const uvs = new Float32Array(rows * cols * 2);
-
-  for (let r = 0; r < rows; r++) {
-    const u = r / segsZ;
-    const z = THREE.MathUtils.lerp(zStart, zEnd, u);
-
-    const xInnerAbs = finBladeInnerX(u);
-    const xOuterAbs = Math.max(xInnerAbs + 0.007, finBladeOuterX(u));
-
-    const xLeft = side > 0 ? xInnerAbs : -xOuterAbs;
-    const xRight = side > 0 ? xOuterAbs : -xInnerAbs;
-    const xL1 = THREE.MathUtils.lerp(xLeft, xRight, 0.20);
-    const xMid = THREE.MathUtils.lerp(xLeft, xRight, 0.50);
-    const xR1 = THREE.MathUtils.lerp(xLeft, xRight, 0.80);
-
-    // Solid sculpted 3D blade thickness tapering cleanly toward trailing hydrofoil tip
-    const tipFade = Math.pow(Math.max(0, (u - 0.84) / 0.16), 1.6);
-    const halfThick = THREE.MathUtils.lerp(0.0092, 0.0038, Math.pow(u, 0.82)) * (1.0 - tipFade * 0.55);
-    const ridgeBoost = THREE.MathUtils.lerp(0.0038, 0.0012, u) * (1.0 - tipFade * 0.6);
-    const yBase = finBladeCamberY(u);
-
-    const ringPts: [number, number][] = [
-      [xLeft, yBase],
-      [xL1, yBase + halfThick * 0.96],
-      [xMid, yBase + halfThick + ridgeBoost],
-      [xR1, yBase + halfThick * 0.96],
-      [xRight, yBase],
-      [xR1, yBase - halfThick * 0.88],
-      [xMid, yBase - halfThick * 0.72],
-      [xL1, yBase - halfThick * 0.88],
-    ];
-
-    for (let c = 0; c < cols; c++) {
-      const [px, py] = ringPts[c % profPts]!;
-      const idx = r * cols + c;
-      positions[idx * 3] = px;
-      positions[idx * 3 + 1] = py;
-      positions[idx * 3 + 2] = z;
-      uvs[idx * 2] = c / profPts;
-      uvs[idx * 2 + 1] = u * 1.8;
-    }
-  }
-
-  const indices: number[] = [];
-  for (let r = 0; r < segsZ; r++) {
-    for (let c = 0; c < profPts; c++) {
-      const a = r * cols + c;
-      const b = (r + 1) * cols + c;
-      const cIdx = r * cols + (c + 1);
-      const d = (r + 1) * cols + (c + 1);
-      indices.push(a, b, cIdx, b, d, cIdx);
-    }
-  }
-
-  // Close trailing blade tip with verified outward (+Z) winding
-  const lastRow = segsZ * cols;
-  indices.push(
-    lastRow + 0, lastRow + 7, lastRow + 1,
-    lastRow + 1, lastRow + 7, lastRow + 6,
-    lastRow + 1, lastRow + 6, lastRow + 2,
-    lastRow + 2, lastRow + 6, lastRow + 5,
-    lastRow + 2, lastRow + 5, lastRow + 3,
-    lastRow + 3, lastRow + 5, lastRow + 4
-  );
-
-  const geo = new THREE.BufferGeometry();
-  geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
-  geo.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
-  geo.setIndex(indices);
-  geo.computeVertexNormals();
-  return geo;
-}
-
-/**
- * Builds a complete sculpted, long tapered split jet fin (foot pocket, spring heel strap,
- * jet-vent scoops, twin curved split blades, tapered outer side rails, and inner split ribs).
- */
-function buildSplitJetFinGeometry(): THREE.BufferGeometry {
-  const parts: THREE.BufferGeometry[] = [];
-
-  // 1. Contoured ergonomic rubber foot pocket hugging the diver's bootie seamlessly (z = -0.025..0.235)
-  const pocketRings: LoftRing[] = [
-    { z: -0.025, rx: 0.049, ry: 0.048, cy: -0.001 },
-    { z: 0.015, rx: 0.056, ry: 0.051, cy: -0.003, topScale: 1.07, botScale: 0.92 },
-    { z: 0.068, rx: 0.061, ry: 0.048, cy: -0.005, topScale: 1.08, botScale: 0.88 },
-    { z: 0.125, rx: 0.063, ry: 0.036, cy: -0.006, topScale: 1.02, botScale: 0.80 },
-    { z: 0.172, rx: 0.066, ry: 0.020, cy: -0.005, topScale: 0.96, botScale: 0.78 },
-    { z: 0.208, rx: 0.070, ry: 0.013, cy: -0.004 },
-    { z: 0.236, rx: 0.073, ry: 0.009, cy: -0.004 },
-  ];
-  parts.push(bakeGeo(buildLoftedTube(pocketRings, 16, 1.0, 0.9)));
-
-  // 2. Curved heavy-duty spring/rubber heel strap wrapping cleanly behind ankle
-  const heelStrapCurve = new THREE.CatmullRomCurve3([
-    new THREE.Vector3(-0.056, -0.001, 0.026),
-    new THREE.Vector3(-0.059, -0.003, -0.018),
-    new THREE.Vector3(0.0, -0.007, -0.048),
-    new THREE.Vector3(0.059, -0.003, -0.018),
-    new THREE.Vector3(0.056, -0.001, 0.026),
-  ]);
-  parts.push(
-    bakeGeo(new THREE.TubeGeometry(heelStrapCurve, 16, 0.010, 8, false), undefined, undefined, undefined, [0.4, 0.4])
-  );
-
-  // 3. Sculpted jet-fin vent scoops & dorsal bridge ribs flanking the split root (z = 0.14..0.27)
-  for (const side of [-1, 1] as const) {
-    const ventRings: LoftRing[] = [
-      { z: 0.135, rx: 0.015, ry: 0.014, cx: side * 0.032, cy: 0.015 },
-      { z: 0.185, rx: 0.020, ry: 0.012, cx: side * 0.038, cy: 0.011 },
-      { z: 0.235, rx: 0.018, ry: 0.008, cx: side * 0.042, cy: 0.006 },
-      { z: 0.275, rx: 0.012, ry: 0.004, cx: side * 0.044, cy: 0.001 },
-    ];
-    parts.push(bakeGeo(buildLoftedTube(ventRings, 10, 0.5, 0.5)));
-  }
-
-  // 4. Twin long tapered curved split hydrofoil blades
-  parts.push(bakeGeo(buildSplitBladeHalf(-1)));
-  parts.push(bakeGeo(buildSplitBladeHalf(1)));
-
-  // 5. Prominent tapered outer stiffening side rails tracing foot pocket -> smooth blade tip curve
-  for (const side of [-1, 1] as const) {
-    const railRings: LoftRing[] = [];
-    const railSegs = 18;
-    for (let i = 0; i <= railSegs; i++) {
-      const t = i / railSegs;
-      const z = THREE.MathUtils.lerp(0.045, 0.692, t);
-      let xOuterAbs: number;
-      let yCamber: number;
-      if (z < 0.22) {
-        const k = (z - 0.045) / (0.22 - 0.045);
-        xOuterAbs = THREE.MathUtils.lerp(0.059, 0.072, k);
-        yCamber = -0.004;
-      } else {
-        const u = Math.min(1, (z - 0.22) / (0.72 - 0.22));
-        xOuterAbs = finBladeOuterX(u);
-        yCamber = finBladeCamberY(u);
-      }
-      const rx = THREE.MathUtils.lerp(0.013, 0.0042, Math.pow(t, 0.85));
-      const ry = THREE.MathUtils.lerp(0.020, 0.0055, Math.pow(t, 0.85));
-      railRings.push({
-        z,
-        rx: i === railSegs ? 0.001 : rx,
-        ry: i === railSegs ? 0.001 : ry,
-        cx: side * (xOuterAbs + rx * 0.10),
-        cy: yCamber + 0.0015,
-      });
-    }
-    parts.push(bakeGeo(buildLoftedTube(railRings, 10, 0.5, 1.8)));
-
-    // 6. Slender molded inner split-edge ribs so the center split catches subtle rim highlights
-    const innerRibRings: LoftRing[] = [];
-    const ribSegs = 14;
-    for (let i = 0; i <= ribSegs; i++) {
-      const t = i / ribSegs;
-      const z = THREE.MathUtils.lerp(0.225, 0.684, t);
-      const u = Math.min(1, (z - 0.22) / (0.72 - 0.22));
-      const xInAbs = finBladeInnerX(u);
-      const yCamber = finBladeCamberY(u);
-      const rx = THREE.MathUtils.lerp(0.0058, 0.0024, Math.pow(t, 0.8));
-      const ry = THREE.MathUtils.lerp(0.0098, 0.0036, Math.pow(t, 0.8));
-      innerRibRings.push({
-        z,
-        rx: i === ribSegs ? 0.001 : rx,
-        ry: i === ribSegs ? 0.001 : ry,
-        cx: side * (xInAbs + rx * 0.20),
-        cy: yCamber + 0.001,
-      });
-    }
-    parts.push(bakeGeo(buildLoftedTube(innerRibRings, 8, 0.4, 1.4)));
-  }
-
-  return mergeParts(parts);
 }
 
 interface SharedDiverLightUniforms {
@@ -1080,26 +424,513 @@ if ( uConsoleSpillStrength > 0.001 ) {
   };
 }
 
+interface ModelRegionShading {
+  /**
+   * Twin tanks: the rebuilt bottom domes (facing +Z toward the chase camera) shade as a dim top-lit
+   * rounded steel end instead of a bright lens ("binoculars"), and the barrels get a lengthwise sheen.
+   */
+  tankEnds?: boolean;
+  /**
+   * Bare hands (bind-space z < -0.985) get a dark neoprene glove albedo plus this output brightness
+   * scale, so pale skin never glows under the console spill.
+   */
+  handScale?: number;
+  /** Output brightness scale reached on the legs/fins behind the hips, so the near legs recede behind the torso. */
+  legScale?: number;
+}
+
+/**
+ * Chains a small bind-space (pre-skinning) region shading pass onto a model material that already
+ * carries the diver rim shader. Bind-space masks follow the skinned surface exactly through any pose.
+ */
+function applyModelRegionShading(mat: THREE.MeshStandardMaterial, opts: ModelRegionShading): void {
+  const prevCompile = mat.onBeforeCompile;
+  const prevKey = mat.customProgramCacheKey();
+  const tag = `${opts.tankEnds ? 't' : ''}${opts.handScale !== undefined ? 'h' : ''}${opts.legScale !== undefined ? 'l' : ''}`;
+  mat.customProgramCacheKey = () => `${prevKey}-region-${tag}`;
+  mat.onBeforeCompile = (shader, renderer) => {
+    prevCompile.call(mat, shader, renderer);
+    shader.uniforms.uBtlHandScale = { value: opts.handScale ?? 1.0 };
+    shader.uniforms.uBtlLegScale = { value: opts.legScale ?? 1.0 };
+    shader.vertexShader = shader.vertexShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+varying vec3 vBtlBindPos;
+varying vec3 vBtlBindNormal;`
+      )
+      .replace(
+        '#include <beginnormal_vertex>',
+        `#include <beginnormal_vertex>
+vBtlBindNormal = objectNormal;
+vBtlBindPos = position;`
+      );
+    shader.fragmentShader = shader.fragmentShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+varying vec3 vBtlBindPos;
+varying vec3 vBtlBindNormal;
+uniform float uBtlHandScale;
+uniform float uBtlLegScale;`
+      )
+      .replace(
+        '#include <map_fragment>',
+        `#include <map_fragment>
+${
+  opts.tankEnds
+    ? `// Twin-tank bottom domes: axes at y 0.2815, r 0.0875 -> soft top-lit gradient, no bright centre
+float btlCap = smoothstep( ${(TANK_BOTTOM_Z - 0.05).toFixed(3)}, ${(TANK_BOTTOM_Z - 0.012).toFixed(3)}, vBtlBindPos.z ) * step( ${(0.185 - TANK_DROP).toFixed(3)}, vBtlBindPos.y )
+  * smoothstep( 0.30, 0.85, normalize( vBtlBindNormal ).z );
+float btlCapY = clamp( ( vBtlBindPos.y - ${(TANK_AXIS_Y - TANK_DROP).toFixed(4)} ) / 0.0875, -1.0, 1.0 ) * 0.5 + 0.5;
+diffuseColor.rgb *= mix( 1.0, 0.40 + 0.50 * btlCapY, btlCap );`
+    : ''
+}
+// Final-output brightness scale (albedo, specular sheen and rim alike) for hands / legs
+float btlRegionScale = 1.0;
+${
+  opts.handScale !== undefined
+    ? `// Bare hands -> dark 5 mm neoprene dive gloves (albedo swap, so they keep a soft rim / sheen)
+float btlGlove = 1.0 - smoothstep( -0.995, -0.975, vBtlBindPos.z );
+diffuseColor.rgb = mix( diffuseColor.rgb, vec3( 0.030, 0.034, 0.038 ), btlGlove );
+btlRegionScale *= mix( 1.0, uBtlHandScale, btlGlove );`
+    : ''
+}
+${opts.legScale !== undefined ? 'btlRegionScale *= mix( 1.0, uBtlLegScale, smoothstep( -0.04, 0.32, vBtlBindPos.z ) );' : ''}`
+      )
+      .replace(
+        '#include <roughnessmap_fragment>',
+        `#include <roughnessmap_fragment>
+${opts.tankEnds ? 'roughnessFactor = mix( roughnessFactor, 1.0, btlCap );' : ''}
+${opts.handScale !== undefined ? 'roughnessFactor = mix( roughnessFactor, 0.62, btlGlove );' : ''}`
+      )
+      .replace(
+        '#include <emissivemap_fragment>',
+        `#include <emissivemap_fragment>
+${
+  opts.tankEnds
+    ? `// Domes face away from every diver-local light: soft top-weighted steel fill (no centre hotspot)
+totalEmissiveRadiance += diffuseColor.rgb * vec3( 0.72, 0.84, 0.90 ) * ( btlCap * ( 0.08 + 0.42 * btlCapY ) );
+// Lengthwise brushed-steel sheen down the upper-outer flank of each barrel (body-space, so it rides
+// the tanks through every pose): reads as a long round cylinder instead of a flat dark slab
+{
+  float btlRa = length( vBtlBindPos.xy - vec2( ${TANK_AXIS_X[0].toFixed(4)}, ${(TANK_AXIS_Y - TANK_DROP).toFixed(4)} ) );
+  float btlRb = length( vBtlBindPos.xy - vec2( ${TANK_AXIS_X[1].toFixed(4)}, ${(TANK_AXIS_Y - TANK_DROP).toFixed(4)} ) );
+  vec3 btlBN = normalize( vBtlBindNormal );
+  float btlBarrel = ( 1.0 - smoothstep( 0.092, 0.099, min( btlRa, btlRb ) ) ) * smoothstep( 0.070, 0.078, min( btlRa, btlRb ) )
+    * smoothstep( -0.47, -0.43, vBtlBindPos.z ) * ( 1.0 - smoothstep( ${(TANK_BOTTOM_Z - 0.03).toFixed(3)}, ${(TANK_BOTTOM_Z - 0.005).toFixed(3)}, vBtlBindPos.z ) )
+    * ( 1.0 - smoothstep( 0.25, 0.5, abs( btlBN.z ) ) );
+  vec2 btlSide = normalize( btlBN.xy + vec2( 1e-4 ) );
+  float btlSheenA = max( dot( btlSide, normalize( vec2( 0.50, 1.0 ) ) ), 0.0 );
+  float btlSheenB = max( dot( btlSide, normalize( vec2( -0.30, 1.0 ) ) ), 0.0 );
+  totalEmissiveRadiance += btlBarrel * ( vec3( 0.20, 0.24, 0.27 ) * ( pow( btlSheenA, 22.0 ) * 0.85 + pow( btlSheenB, 40.0 ) * 0.35 )
+    + diffuseColor.rgb * pow( btlSheenA, 3.0 ) * 0.30 );
+}`
+    : ''
+}`
+      )
+      .replace(
+        '#include <opaque_fragment>',
+        `outgoingLight *= btlRegionScale;
+#include <opaque_fragment>`
+      );
+  };
+}
+
+/** Skin joint names in the cave_diver.glb armature (identical to the animator's rig joints). */
+const BONE_NAMES = [
+  'RootBone',
+  'TorsoPivot',
+  'HeadPivot',
+  'RightShoulder',
+  'RightElbow',
+  'LeftShoulder',
+  'LeftElbow',
+  'LeftHip',
+  'LeftKnee',
+  'LeftAnkle',
+  'RightHip',
+  'RightKnee',
+  'RightAnkle',
+] as const;
+type DiverBoneName = (typeof BONE_NAMES)[number];
+
+/** rig.root-space z of the model's hips (its RootBone): centres the torso on the rig origin. */
+const MODEL_HIP_Z = 0.27;
+
+/**
+ * Collapses every vertex of a skinned mesh matching `select(bindPos, uv, dominantJoint)` onto a
+ * single point (zero-area triangles, never rasterized). Used to drop small unwanted model parts
+ * without editing the asset.
+ */
+function collapseSkinnedVertices(
+  mesh: THREE.SkinnedMesh,
+  select: (p: THREE.Vector3, uv: THREE.Vector2, dominantJoint: number) => boolean
+): number {
+  const geo = mesh.geometry;
+  const pos = geo.getAttribute('position') as THREE.BufferAttribute;
+  const uvAttr = geo.getAttribute('uv') as THREE.BufferAttribute | undefined;
+  const skinIndex = geo.getAttribute('skinIndex') as THREE.BufferAttribute;
+  const skinWeight = geo.getAttribute('skinWeight') as THREE.BufferAttribute;
+  const p = new THREE.Vector3();
+  const uv = new THREE.Vector2();
+  let anchorSet = false;
+  const anchor = new THREE.Vector3();
+  let collapsed = 0;
+  for (let i = 0; i < pos.count; i++) {
+    let best = 0;
+    let bestW = -1;
+    for (let k = 0; k < 4; k++) {
+      const w = skinWeight.getComponent(i, k);
+      if (w > bestW) {
+        bestW = w;
+        best = skinIndex.getComponent(i, k);
+      }
+    }
+    p.fromBufferAttribute(pos, i);
+    if (uvAttr) uv.fromBufferAttribute(uvAttr, i);
+    else uv.set(0, 0);
+    if (!select(p, uv, best)) continue;
+    if (!anchorSet) {
+      anchor.copy(p);
+      anchorSet = true;
+    }
+    pos.setXYZ(i, anchor.x, anchor.y, anchor.z);
+    collapsed++;
+  }
+  if (collapsed > 0) {
+    pos.needsUpdate = true;
+    geo.computeBoundingBox();
+    geo.computeBoundingSphere();
+  }
+  return collapsed;
+}
+
+/**
+ * The adapted asset's twin cylinders are open tubes at the hip end: the single original tank's
+ * flat bottom cap (a r ~0.077 disc at bind z -0.004, centred at x -0.0045, mapped to the Objects
+ * texture corner) was left between them. Move that cap onto the right cylinder and append a copy
+ * for the left one, so both barrels are closed (same mesh, same skin weights, no extra draw call).
+ */
+function closeTwinTankEnds(geo: THREE.BufferGeometry): boolean {
+  const pos = geo.getAttribute('position');
+  const uvAttr = geo.getAttribute('uv');
+  const index = geo.getIndex();
+  if (!pos || !uvAttr || !index) return false;
+
+  const CAP_X = -0.0045;
+  const CAP_Y = 0.2815;
+  const RIGHT_DX = 0.088; // right cylinder axis x 0.0835
+  const LEFT_DX = -0.088; // left cylinder axis x -0.0925
+  const n = pos.count;
+  const remap = new Map<number, number>();
+  for (let i = 0; i < n; i++) {
+    const x = pos.getX(i);
+    const y = pos.getY(i);
+    if (
+      pos.getZ(i) > -0.006 &&
+      y > 0.19 &&
+      uvAttr.getX(i) > 0.94 &&
+      uvAttr.getY(i) > 0.94 &&
+      Math.hypot(x - CAP_X, y - CAP_Y) < 0.083
+    ) {
+      remap.set(i, n + remap.size);
+    }
+  }
+  if (remap.size === 0) return false;
+
+  const capTris: number[] = [];
+  for (let t = 0; t < index.count; t += 3) {
+    const a = index.getX(t);
+    const b = index.getX(t + 1);
+    const c = index.getX(t + 2);
+    if (remap.has(a) && remap.has(b) && remap.has(c)) capTris.push(a, b, c);
+  }
+  if (capTris.length === 0) return false;
+
+  const total = n + remap.size;
+  for (const name of Object.keys(geo.attributes)) {
+    const src = geo.getAttribute(name);
+    const Ctor = src.array.constructor as new (len: number) => THREE.TypedArray;
+    const dst = new THREE.BufferAttribute(new Ctor(total * src.itemSize), src.itemSize, src.normalized);
+    for (let i = 0; i < n; i++) {
+      for (let c = 0; c < src.itemSize; c++) dst.setComponent(i, c, src.getComponent(i, c));
+    }
+    for (const [from, to] of remap) {
+      for (let c = 0; c < src.itemSize; c++) dst.setComponent(to, c, src.getComponent(from, c));
+    }
+    if (name === 'position') {
+      for (const [from, to] of remap) {
+        dst.setX(from, src.getX(from) + RIGHT_DX);
+        dst.setX(to, src.getX(from) + LEFT_DX);
+      }
+    }
+    geo.setAttribute(name, dst);
+  }
+
+  const IndexCtor = total > 65535 ? Uint32Array : (index.array.constructor as new (len: number) => THREE.TypedArray);
+  const newIndex = new IndexCtor(index.count + capTris.length);
+  for (let i = 0; i < index.count; i++) newIndex[i] = index.getX(i);
+  for (let i = 0; i < capTris.length; i++) newIndex[index.count + i] = remap.get(capTris[i]!)!;
+  geo.setIndex(new THREE.BufferAttribute(newIndex, 1));
+  geo.computeBoundingBox();
+  geo.computeBoundingSphere();
+  return true;
+}
+
+/** Twin-tank axes in the model's bind space (asset is slightly asymmetric). */
+const TANK_AXIS_X = [0.0835, -0.0925] as const;
+const TANK_AXIS_Y = 0.2815;
+/** Barrel section below the valve-end dome that gets stretched (bind z, first barrel ring -0.471). */
+const TANK_STRETCH_FROM_Z = -0.48;
+/** Original flat bottom cap plane (bind z) and the stretched barrel bottom it is moved to. */
+const TANK_ORIG_BOTTOM_Z = -0.004;
+const TANK_BOTTOM_Z = 0.105;
+const TANK_STRETCH = (TANK_BOTTOM_Z - TANK_STRETCH_FROM_Z) / (TANK_ORIG_BOTTOM_Z - TANK_STRETCH_FROM_Z);
+/** How far the whole tank cluster is seated down onto the backplate (see seatTwinTanks). */
+const TANK_DROP = 0.04;
+/** Hooded head lift / scale on the HeadPivot joint, so the hood clears the twin-tank valves. */
+const HEAD_RAISE_Y = 0.06;
+const HEAD_SCALE = 1.12;
+/** Height of the rebuilt convex bottom dome beyond the barrel bottom. */
+const TANK_DOME_H = 0.05;
+const TANK_MAP_Z = (z: number): number =>
+  z > TANK_STRETCH_FROM_Z ? TANK_STRETCH_FROM_Z + (z - TANK_STRETCH_FROM_Z) * TANK_STRETCH : z;
+
+function smoothstep(e0: number, e1: number, x: number): number {
+  const t = Math.min(1, Math.max(0, (x - e0) / (e1 - e0)));
+  return t * t * (3 - 2 * t);
+}
+
+/**
+ * Lengthens the GLB's twin cylinders toward the hips (vertex edit of the loaded Objects mesh): every
+ * vertex on/around a tank barrel below the valve-end dome is remapped along the body axis, so the
+ * valves, manifold and top domes stay put and the barrels (with their cam bands) run on down to the
+ * hips like long twin 12 L steel cylinders. A soft radial/height weight keeps the adjoining
+ * harness/backplate geometry continuous instead of tearing.
+ */
+function stretchTwinTanks(geo: THREE.BufferGeometry): void {
+  const pos = geo.getAttribute('position') as THREE.BufferAttribute;
+  for (let i = 0; i < pos.count; i++) {
+    const x = pos.getX(i);
+    const y = pos.getY(i);
+    const z = pos.getZ(i);
+    if (z <= TANK_STRETCH_FROM_Z || y < 0.15) continue;
+    const r = Math.min(Math.hypot(x - TANK_AXIS_X[0], y - TANK_AXIS_Y), Math.hypot(x - TANK_AXIS_X[1], y - TANK_AXIS_Y));
+    const w = smoothstep(0.122, 0.104, r) * smoothstep(0.155, 0.182, y);
+    if (w <= 0) continue;
+    pos.setZ(i, z + (TANK_MAP_Z(z) - z) * w);
+  }
+  pos.needsUpdate = true;
+}
+
+/**
+ * Seats the twin-tank cluster (barrels, valves, manifold, first stages) TANK_DROP lower onto the
+ * backplate. The asset carries the twinset ~0.2 m above the back, which hides the hooded head behind
+ * the valves from any over-the-shoulder angle. A soft weight (tank radius / height above the back)
+ * leaves the harness below untouched and blends the straps between. Run on the Objects and hose meshes.
+ */
+function seatTwinTanks(geo: THREE.BufferGeometry, hoses: boolean): void {
+  const pos = geo.getAttribute('position') as THREE.BufferAttribute;
+  for (let i = 0; i < pos.count; i++) {
+    const x = pos.getX(i);
+    const y = pos.getY(i);
+    let w: number;
+    if (hoses) {
+      // Hoses leave the first stages on the valves (top of the cluster) and run down to the chest
+      w = smoothstep(0.17, 0.24, y);
+    } else {
+      const r = Math.min(Math.hypot(x - TANK_AXIS_X[0], y - TANK_AXIS_Y), Math.hypot(x - TANK_AXIS_X[1], y - TANK_AXIS_Y));
+      w = Math.max(smoothstep(0.128, 0.112, r), smoothstep(0.185, 0.205, y));
+    }
+    if (w > 0) pos.setY(i, y - TANK_DROP * w);
+  }
+  pos.needsUpdate = true;
+  geo.computeBoundingBox();
+  geo.computeBoundingSphere();
+}
+
+/**
+ * Replaces each tank's flat 32-gon bottom cap (a disc that reads as a lens facing the chase camera)
+ * with a convex steel dome built from the cap's own rim vertices: rings of new vertices (attributes
+ * cloned from the rim, so same skin weights / UVs / material) with analytic ellipsoid normals.
+ */
+function domeTwinTankBottoms(geo: THREE.BufferGeometry): boolean {
+  const pos = geo.getAttribute('position');
+  const uvAttr = geo.getAttribute('uv');
+  const index = geo.getIndex();
+  if (!pos || !uvAttr || !index) return false;
+  const n = pos.count;
+
+  const RINGS = 5; // rim (existing) + 4 new rings + pole
+  const rims: number[][] = [[], []];
+  for (let i = 0; i < n; i++) {
+    if (pos.getZ(i) < TANK_BOTTOM_Z - 0.004 || uvAttr.getX(i) < 0.94 || uvAttr.getY(i) < 0.94) continue;
+    for (let t = 0; t < 2; t++) {
+      const r = Math.hypot(pos.getX(i) - TANK_AXIS_X[t]!, pos.getY(i) - TANK_AXIS_Y);
+      if (r > 0.07 && r < 0.084) rims[t]!.push(i);
+    }
+  }
+  if (rims[0]!.length < 8 || rims[1]!.length < 8) return false;
+  const rimSet = new Set([...rims[0]!, ...rims[1]!]);
+
+  // Drop the flat cap triangles
+  const keptTris: number[] = [];
+  for (let t = 0; t < index.count; t += 3) {
+    const a = index.getX(t);
+    const b = index.getX(t + 1);
+    const c = index.getX(t + 2);
+    if (rimSet.has(a) && rimSet.has(b) && rimSet.has(c)) continue;
+    keptTris.push(a, b, c);
+  }
+
+  interface NewVert { from: number; p: THREE.Vector3; nrm: THREE.Vector3 }
+  const newVerts: NewVert[] = [];
+  const newTris: number[] = [];
+  const rimNormals = new Map<number, THREE.Vector3>();
+
+  for (let t = 0; t < 2; t++) {
+    const ax = TANK_AXIS_X[t]!;
+    const rim = rims[t]!
+      .map((i) => ({ i, th: Math.atan2(pos.getY(i) - TANK_AXIS_Y, pos.getX(i) - ax) }))
+      .sort((a, b) => a.th - b.th);
+    let R = 0;
+    let z0 = 0;
+    for (const v of rim) {
+      R += Math.hypot(pos.getX(v.i) - ax, pos.getY(v.i) - TANK_AXIS_Y);
+      z0 += pos.getZ(v.i);
+    }
+    R /= rim.length;
+    z0 /= rim.length;
+    const H = TANK_DOME_H;
+    const domePoint = (th: number, phi: number, outP: THREE.Vector3, outN: THREE.Vector3): void => {
+      const c = Math.cos(phi);
+      const s = Math.sin(phi);
+      outP.set(ax + R * c * Math.cos(th), TANK_AXIS_Y + R * c * Math.sin(th), z0 + H * s);
+      outN.set((c * Math.cos(th)) / R, (c * Math.sin(th)) / R, s / H).normalize();
+    };
+
+    const rings: number[][] = [rim.map((v) => v.i)];
+    for (const v of rim) {
+      const nrm = new THREE.Vector3();
+      domePoint(v.th, 0, new THREE.Vector3(), nrm);
+      rimNormals.set(v.i, nrm);
+    }
+    for (let k = 1; k < RINGS; k++) {
+      const phi = (k / RINGS) * Math.PI * 0.5;
+      const ring: number[] = [];
+      for (const v of rim) {
+        const p = new THREE.Vector3();
+        const nrm = new THREE.Vector3();
+        domePoint(v.th, phi, p, nrm);
+        ring.push(n + newVerts.length);
+        newVerts.push({ from: v.i, p, nrm });
+      }
+      rings.push(ring);
+    }
+    const pole = n + newVerts.length;
+    newVerts.push({ from: rim[0]!.i, p: new THREE.Vector3(ax, TANK_AXIS_Y, z0 + H), nrm: new THREE.Vector3(0, 0, 1) });
+
+    const m = rim.length;
+    for (let k = 0; k < RINGS; k++) {
+      for (let j = 0; j < m; j++) {
+        const j2 = (j + 1) % m;
+        if (k === RINGS - 1) {
+          newTris.push(rings[k]![j]!, rings[k]![j2]!, pole);
+        } else {
+          newTris.push(rings[k]![j]!, rings[k]![j2]!, rings[k + 1]![j]!);
+          newTris.push(rings[k]![j2]!, rings[k + 1]![j2]!, rings[k + 1]![j]!);
+        }
+      }
+    }
+  }
+
+  const total = n + newVerts.length;
+  const rimUv = new THREE.Vector2();
+  for (const i of rimSet) rimUv.x += uvAttr.getX(i) / rimSet.size;
+  for (const i of rimSet) rimUv.y += uvAttr.getY(i) / rimSet.size;
+  for (const name of Object.keys(geo.attributes)) {
+    const src = geo.getAttribute(name);
+    const Ctor = src.array.constructor as new (len: number) => THREE.TypedArray;
+    const dst = new THREE.BufferAttribute(new Ctor(total * src.itemSize), src.itemSize, src.normalized);
+    for (let i = 0; i < n; i++) {
+      for (let c = 0; c < src.itemSize; c++) dst.setComponent(i, c, src.getComponent(i, c));
+    }
+    if (name === 'uv') for (const i of rimSet) dst.setXY(i, rimUv.x, rimUv.y);
+    for (let v = 0; v < newVerts.length; v++) {
+      const nv = newVerts[v]!;
+      for (let c = 0; c < src.itemSize; c++) dst.setComponent(n + v, c, src.getComponent(nv.from, c));
+      if (name === 'position') dst.setXYZ(n + v, nv.p.x, nv.p.y, nv.p.z);
+      if (name === 'normal') dst.setXYZ(n + v, nv.nrm.x, nv.nrm.y, nv.nrm.z);
+      // One flat texel for the whole dome (the cap's texture corner would smear into radial streaks)
+      if (name === 'uv') dst.setXY(n + v, rimUv.x, rimUv.y);
+    }
+    if (name === 'normal') {
+      for (const [i, nrm] of rimNormals) dst.setXYZ(i, nrm.x, nrm.y, nrm.z);
+    }
+    geo.setAttribute(name, dst);
+  }
+
+  // Wind every new triangle outward (consistent with its analytic vertex normals)
+  const P = geo.getAttribute('position') as THREE.BufferAttribute;
+  const N = geo.getAttribute('normal') as THREE.BufferAttribute;
+  const va = new THREE.Vector3();
+  const vb = new THREE.Vector3();
+  const vc = new THREE.Vector3();
+  const avgN = new THREE.Vector3();
+  for (let t = 0; t < newTris.length; t += 3) {
+    const a = newTris[t]!;
+    const b = newTris[t + 1]!;
+    const c = newTris[t + 2]!;
+    va.fromBufferAttribute(P, a);
+    vb.fromBufferAttribute(P, b).sub(va);
+    vc.fromBufferAttribute(P, c).sub(va);
+    vb.cross(vc);
+    avgN.fromBufferAttribute(N, a);
+    avgN.add(vc.fromBufferAttribute(N, b)).add(vc.fromBufferAttribute(N, c));
+    if (vb.dot(avgN) < 0) {
+      newTris[t + 1] = c;
+      newTris[t + 2] = b;
+    }
+  }
+
+  const allTris = keptTris.concat(newTris);
+  const IndexCtor = total > 65535 ? Uint32Array : Uint16Array;
+  geo.setIndex(new THREE.BufferAttribute(new IndexCtor(allTris), 1));
+  geo.computeBoundingBox();
+  geo.computeBoundingSphere();
+  return true;
+}
+
 export class DiverRig {
+  /**
+   * Loads the sculpted, rigged cave-diver GLB (CC-BY-4.0 "Scuba Diver" by turelljc, adapted) and
+   * builds the rig around its own skeleton. Resolve this before the first rendered frame.
+   */
+  public static async load(): Promise<DiverRig> {
+    const gltf = await new GLTFLoader().loadAsync(diverModelUrl);
+    return new DiverRig(gltf.scene);
+  }
+
   public readonly root = new THREE.Group();
-  private readonly rootBone = new THREE.Bone();
-  public readonly torsoPivot = new THREE.Bone();
+  public readonly torsoPivot: THREE.Bone;
+  /** Breathing swell target kept for animator compatibility (the GLB's BCD is part of its skin). */
   public readonly bcdSwellGroup = new THREE.Group();
-  public readonly headPivot = new THREE.Bone();
+  public readonly headPivot: THREE.Bone;
 
-  // Articulated arm bones
-  public readonly rightShoulder = new THREE.Bone();
-  public readonly rightElbow = new THREE.Bone();
-  public readonly leftShoulder = new THREE.Bone();
-  public readonly leftElbow = new THREE.Bone();
+  // Articulated arm bones (the GLB's own skin joints)
+  public readonly rightShoulder: THREE.Bone;
+  public readonly rightElbow: THREE.Bone;
+  public readonly leftShoulder: THREE.Bone;
+  public readonly leftElbow: THREE.Bone;
 
-  // Articulated leg bones
-  public readonly leftHip = new THREE.Bone();
-  public readonly leftKnee = new THREE.Bone();
-  public readonly leftAnkle = new THREE.Bone();
-  public readonly rightHip = new THREE.Bone();
-  public readonly rightKnee = new THREE.Bone();
-  public readonly rightAnkle = new THREE.Bone();
+  // Articulated leg bones (the GLB's own skin joints)
+  public readonly leftHip: THREE.Bone;
+  public readonly leftKnee: THREE.Bone;
+  public readonly leftAnkle: THREE.Bone;
+  public readonly rightHip: THREE.Bone;
+  public readonly rightKnee: THREE.Bone;
+  public readonly rightAnkle: THREE.Bone;
 
   // Diegetic & lighting mount anchors
   public readonly psiStripMount = new THREE.Object3D();
@@ -1129,16 +960,6 @@ export class DiverRig {
     uBeamScatterPos: { value: new THREE.Vector3() },
   };
 
-  // Independent per-fin vertex-shader flex uniforms driven by DiverAnimator kick phases
-  private readonly leftFinUniforms = {
-    uFinBend: { value: 0 },
-    uFinTwist: { value: 0 },
-  };
-  private readonly rightFinUniforms = {
-    uFinBend: { value: 0 },
-    uFinTwist: { value: 0 },
-  };
-
   // Local spill source anchors & scratch quaternion (zero per-frame allocations)
   private readonly torchSpillAnchor = new THREE.Object3D();
   private readonly consoleSpillAnchor = new THREE.Object3D();
@@ -1150,325 +971,193 @@ export class DiverRig {
   public readonly leftFinTipWorld = new THREE.Vector3();
   public readonly rightFinTipWorld = new THREE.Vector3();
 
-  constructor() {
+  private constructor(model: THREE.Object3D) {
     this.root.name = 'DiverRoot';
 
-    // Shared procedural PBR textures (256x256, generated once at load)
+    // =========================================================================
+    // 0. SKELETON: the GLB's own skin joints ARE the rig bones. Rest rotations are identity in the
+    //    same axis convention as the animator (head -Z, feet +Z, back +Y, diver's right +X; RootBone
+    //    at the hips), so DiverAnimator's absolute joint rotations drive the skinned model directly.
+    // =========================================================================
+    const bones = {} as Record<DiverBoneName, THREE.Bone>;
+    for (const name of BONE_NAMES) {
+      const obj = model.getObjectByName(name);
+      if (!obj || !(obj as THREE.Bone).isBone) {
+        throw new Error(`cave_diver.glb is missing skin joint "${name}"`);
+      }
+      const bone = obj as THREE.Bone;
+      bone.quaternion.identity();
+      bone.scale.set(1, 1, 1);
+      bones[name] = bone;
+    }
+    this.torsoPivot = bones.TorsoPivot;
+    this.headPivot = bones.HeadPivot;
+    // Read-ability cheat (as the old rig's 1.3x head): lift and slightly enlarge the hooded head so it
+    // clears the twin-tank valves from the chase camera. Applied to the joint after binding, so the
+    // hood, mask and neck follow through the skin weights.
+    this.headPivot.position.y += HEAD_RAISE_Y;
+    this.headPivot.scale.setScalar(HEAD_SCALE);
+    this.rightShoulder = bones.RightShoulder;
+    this.rightElbow = bones.RightElbow;
+    this.leftShoulder = bones.LeftShoulder;
+    this.leftElbow = bones.LeftElbow;
+    this.leftHip = bones.LeftHip;
+    this.leftKnee = bones.LeftKnee;
+    this.leftAnkle = bones.LeftAnkle;
+    this.rightHip = bones.RightHip;
+    this.rightKnee = bones.RightKnee;
+    this.rightAnkle = bones.RightAnkle;
+
+    // The GLB's RootBone/TorsoPivot sits at the HIPS (shoulders at z -0.498, head toward -Z), while
+    // the camera pivot, animator trim pitch and gameplay anchors were authored around the old rig's
+    // mid-torso origin (shoulders z -0.29, hips z +0.29). Shift the whole armature back so the hips
+    // sit at z +MODEL_HIP_Z and the torso is centred on rig.root again (the visual trim pitch then
+    // pivots about the mid-torso, not the hips). Pure visual offset: physics never reads the rig.
+    model.position.set(0, 0, MODEL_HIP_Z);
+    this.root.add(model);
+
+    // =========================================================================
+    // 1. MODEL MATERIALS: keep the model's own PBR textures; add the subtle zero-extra-light
+    //    rim / torch-bounce / beam-backscatter treatment so the dark wetsuit and steel read against
+    //    the #000000 abyss. No environment map and no new lights.
+    // =========================================================================
+    const leftElbowJoint = BONE_NAMES.indexOf('LeftElbow');
+    model.traverse((obj) => {
+      const mesh = obj as THREE.SkinnedMesh;
+      if (!mesh.isMesh) return;
+      mesh.frustumCulled = false;
+      mesh.castShadow = false;
+      mesh.receiveShadow = false;
+      const mat = mesh.material as THREE.MeshStandardMaterial;
+      if (!mat || !mat.isMeshStandardMaterial) return;
+
+      switch (mat.name) {
+        case 'Diver_Body':
+          // Black neoprene suit, hooded head, bare hands, regulator and white/gold fins
+          applyDiverRimShader(mat, this.sharedLightUniforms, {
+            rimHex: 0x4f7686,
+            rimStrength: 0.36,
+            rimPower: 2.4,
+            bodyFill: 1.25,
+            spillWeight: 0.92,
+            specWeight: 0.20,
+            specPower: 18.0,
+            torchRimTint: 0.45,
+            bounceWeight: 0.55,
+            rimUpBias: 0.30,
+          });
+          applyModelRegionShading(mat, { handScale: 0.62, legScale: 0.46 });
+          // Arms cast the only diver shadows that can land in the beam
+          mesh.castShadow = true;
+          break;
+        case 'Diver_Objects':
+          // Twin steel cylinders, BCD wing & harness, valves, gauges. The steel is fully metallic in
+          // the texture; with no environment map that renders near-black, so cap metalness so the
+          // grey steel keeps a readable diffuse body under the rim/torch light.
+          mat.color.set(0xa8a8a8);
+          mat.metalness = 0.55;
+          mat.roughness = 0.9;
+          applyDiverRimShader(mat, this.sharedLightUniforms, {
+            rimHex: 0x52707f,
+            rimStrength: 0.24,
+            rimPower: 2.5,
+            bodyFill: 0.75,
+            spillWeight: 0.60,
+            specWeight: 0.30,
+            specPower: 26.0,
+            torchRimTint: 0.40,
+            bounceWeight: 0.40,
+            rimUpBias: 0.60,
+          });
+          applyModelRegionShading(mat, { tankEnds: true });
+          // Close both open twin-tank bottoms with the asset's own (misplaced) cylinder end cap
+          closeTwinTankEnds(mesh.geometry);
+          // Lengthen the barrels toward the hips (valve end fixed), then round the bottoms
+          stretchTwinTanks(mesh.geometry);
+          domeTwinTankBottoms(mesh.geometry);
+          seatTwinTanks(mesh.geometry, false);
+          // The model's small strap-on wrist computer (all LeftElbow-weighted Objects verts at the
+          // left wrist): the diegetic console below replaces it, so there is one device only.
+          collapseSkinnedVertices(
+            mesh,
+            (p, _uv, joint) => joint === leftElbowJoint && p.x < -0.08 && p.z < -0.90 && p.z > -1.08
+          );
+          break;
+        case 'Diving_Mask':
+          applyDiverRimShader(mat, this.sharedLightUniforms, {
+            rimHex: 0x7cc0d4,
+            rimStrength: 0.40,
+            rimPower: 2.3,
+            bodyFill: 0.60,
+            spillWeight: 1.0,
+            specWeight: 0.60,
+            specPower: 48.0,
+            torchRimTint: 0.70,
+          });
+          break;
+        case 'plastic':
+          // Regulator / inflator hoses: off-white so they read without glaring in the beam
+          mat.color.set(0x9ea4a8);
+          mat.roughness = 0.55;
+          seatTwinTanks(mesh.geometry, true);
+          applyDiverRimShader(mat, this.sharedLightUniforms, {
+            rimHex: 0x5a8496,
+            rimStrength: 0.20,
+            rimPower: 2.4,
+            bodyFill: 0.50,
+            spillWeight: 0.70,
+            specWeight: 0.20,
+            specPower: 24.0,
+            torchRimTint: 0.45,
+            bounceWeight: 0.30,
+          });
+          break;
+        default:
+          break;
+      }
+    });
+
+    // Opaque matte rubber for the separate equipment props (torch canister, console boot)
     const tex = getSharedDiverTextures();
-
-    // 1. Opaque dark charcoal wet neoprene (slight wet sheen + solid body fill + soft rim + beam backscatter)
-    const neopreneMat = new THREE.MeshStandardMaterial({
-      color: 0x29323a,
-      roughness: 0.70,
-      roughnessMap: tex.neopreneRoughness,
-      normalMap: tex.neopreneNormal,
-      normalScale: new THREE.Vector2(0.24, 0.24),
-      metalness: 0.04,
-      transparent: false,
-      opacity: 1.0,
-      depthWrite: true,
-      depthTest: true,
-      side: THREE.FrontSide,
-    });
-    applyDiverRimShader(neopreneMat, this.sharedLightUniforms, {
-      rimHex: 0x456a7a,
-      rimStrength: 0.32,
-      rimPower: 2.50,
-      bodyFill: 1.05,
-      spillWeight: 0.92,
-      specWeight: 0.18,
-      specPower: 18.0,
-      torchRimTint: 0.45,
-      bounceWeight: 0.55,
-      rimUpBias: 0.30,
-      hasRimBoost: true,
-    });
-
-    // 2. Heavy woven nylon BCD harness & wing
-    const webbingMat = new THREE.MeshStandardMaterial({
-      color: 0x2a3239,
-      roughness: 1.0,
-      roughnessMap: tex.webbingRoughness,
-      normalMap: tex.webbingNormal,
-      normalScale: new THREE.Vector2(0.55, 0.55),
-      metalness: 0.05,
-      transparent: false,
-      opacity: 1.0,
-      depthWrite: true,
-      depthTest: true,
-      side: THREE.FrontSide,
-    });
-    applyDiverRimShader(webbingMat, this.sharedLightUniforms, {
-      rimHex: 0x4d7382,
-      rimStrength: 0.28,
-      rimPower: 2.40,
-      bodyFill: 1.05,
-      spillWeight: 0.92,
-      specWeight: 0.09,
-      specPower: 18.0,
-      torchRimTint: 0.45,
-      bounceWeight: 0.50,
-      rimUpBias: 0.30,
-    });
-
-    // 3. Opaque matte black vulcanized rubber (hoses, mask skirt, valve knobs, backplate, console boot)
     const rubberMat = new THREE.MeshStandardMaterial({
-      color: 0x1f262c,
-      roughness: 0.74,
+      color: 0x262d33,
+      roughness: 0.72,
       roughnessMap: tex.neopreneRoughness,
       normalMap: tex.neopreneNormal,
       normalScale: new THREE.Vector2(0.18, 0.18),
       metalness: 0.08,
-      transparent: false,
-      opacity: 1.0,
-      depthWrite: true,
-      depthTest: true,
-      side: THREE.FrontSide,
     });
     applyDiverRimShader(rubberMat, this.sharedLightUniforms, {
       rimHex: 0x476b7a,
-      rimStrength: 0.26,
+      rimStrength: 0.30,
       rimPower: 2.40,
-      bodyFill: 1.02,
+      bodyFill: 1.10,
       spillWeight: 0.88,
-      specWeight: 0.18,
+      specWeight: 0.22,
       specPower: 22.0,
       torchRimTint: 0.48,
       bounceWeight: 0.45,
       rimUpBias: 0.30,
     });
 
-    // 4. Brushed steel PBR (wrist buckles, harness D-rings)
+    // Brushed steel (console buckles, torch bezel)
     const steelMat = new THREE.MeshStandardMaterial({
       color: 0x8d9ca6,
       roughness: 1.0,
       roughnessMap: tex.steelRoughness,
       normalMap: tex.steelNormal,
       normalScale: new THREE.Vector2(0.40, 0.40),
-      metalness: 0.84,
-      transparent: false,
-      opacity: 1.0,
-      depthWrite: true,
-      depthTest: true,
-      side: THREE.FrontSide,
+      metalness: 0.6,
     });
     applyDiverRimShader(steelMat, this.sharedLightUniforms, {
       rimHex: 0x6e98ac,
       rimStrength: 0.28,
       rimPower: 2.50,
-      bodyFill: 0.24,
+      bodyFill: 0.50,
       spillWeight: 0.85,
       specWeight: 0.42,
       specPower: 30.0,
       torchRimTint: 0.60,
-    });
-
-    // 4a. Subdued brushed gunmetal/stainless hardware (tank bands, backplate edge trim, manifold,
-    //     valve pillars, mask rim/buckles, harness triglides) — readable metal without glare
-    const tankHardwareMat = new THREE.MeshStandardMaterial({
-      color: 0x6a7884,
-      roughness: 0.60,
-      roughnessMap: tex.neopreneRoughness,
-      normalMap: tex.steelNormal,
-      normalScale: new THREE.Vector2(0.36, 0.36),
-      metalness: 0.62,
-      transparent: false,
-      opacity: 1.0,
-      depthWrite: true,
-      depthTest: true,
-      side: THREE.FrontSide,
-    });
-    applyDiverRimShader(tankHardwareMat, this.sharedLightUniforms, {
-      rimHex: 0x58798a,
-      rimStrength: 0.16,
-      rimPower: 2.80,
-      bodyFill: 0.55,
-      spillWeight: 0.65,
-      specWeight: 0.26,
-      specPower: 26.0,
-      torchRimTint: 0.48,
-      bounceWeight: 0.40,
-      rimUpBias: 0.50,
-    });
-
-    // 4b. Wet galvanized/painted steel twin cylinders (barrels, shoulders, domed ends, first stages).
-    //     Lighter steel albedo than the neoprene so the tanks separate from the suit and the void;
-    //     lengthwise shader streaks + top-biased rim trace each long barrel, while the domed ends
-    //     stay rough & streak-free (no pale rings or point glints -> they never read as eyes).
-    const tankBarrelMat = new THREE.MeshStandardMaterial({
-      color: 0x48545f,
-      roughness: 0.55,
-      roughnessMap: tex.neopreneRoughness,
-      normalMap: tex.steelNormal,
-      normalScale: new THREE.Vector2(0.22, 0.22),
-      metalness: 0.30,
-      transparent: false,
-      opacity: 1.0,
-      depthWrite: true,
-      depthTest: true,
-      side: THREE.FrontSide,
-    });
-
-    // Tank long axis in torso space (lathe +Y after the tank's X rotation); see tankRotX below
-    // Near-flat: the twinset lies parallel to the spine on the backplate, as on a real diver.
-    const tankPitch = 0.04;
-    const tankAxisObj = new THREE.Vector3(0, -Math.sin(tankPitch), Math.cos(tankPitch));
-    applyDiverRimShader(tankBarrelMat, this.sharedLightUniforms, {
-      rimHex: 0x52707f,
-      rimStrength: 0.20,
-      rimPower: 2.60,
-      bodyFill: 0.80,
-      spillWeight: 0.40,
-      specWeight: 0.06,
-      specPower: 18.0,
-      torchRimTint: 0.30,
-      bounceWeight: 0.50,
-      rimUpBias: 1.0,
-      barrelAxis: tankAxisObj,
-      // Crisp lengthwise crest highlight (~1/6 of the barrel width) running valve -> bottom
-      streakWeight: 1.35,
-      streakPower: 44.0,
-      endRoughness: 0.95,
-      endFill: 0.40,
-    });
-
-    // 4b'. Stainless tank bands: lighter brushed steel with a top-biased edge rim so the two bands
-    //      per cylinder pop as bright rings that mark out the barrel length.
-    const tankBandMat = new THREE.MeshStandardMaterial({
-      color: 0x8494a0,
-      roughness: 0.50,
-      roughnessMap: tex.neopreneRoughness,
-      normalMap: tex.steelNormal,
-      normalScale: new THREE.Vector2(0.30, 0.30),
-      metalness: 0.45,
-      transparent: false,
-      opacity: 1.0,
-      depthWrite: true,
-      depthTest: true,
-      side: THREE.FrontSide,
-    });
-    applyDiverRimShader(tankBandMat, this.sharedLightUniforms, {
-      rimHex: 0x7ea4b6,
-      rimStrength: 0.34,
-      rimPower: 2.20,
-      bodyFill: 0.95,
-      spillWeight: 0.60,
-      specWeight: 0.40,
-      specPower: 14.0,
-      torchRimTint: 0.40,
-      bounceWeight: 0.45,
-      rimUpBias: 0.70,
-    });
-
-    // 4c. Ultra-matte shadowed dark steel (recessed center twinset spine bridge, PSI bar housing)
-    //     — near-zero rim/spec keeps the valley between the twin barrels dark so they read separately
-    const tankBottomMat = new THREE.MeshStandardMaterial({
-      color: 0x36414b,
-      roughness: 0.98,
-      roughnessMap: tex.neopreneRoughness,
-      normalMap: tex.steelNormal,
-      normalScale: new THREE.Vector2(0.18, 0.18),
-      metalness: 0.12,
-      transparent: false,
-      opacity: 1.0,
-      depthWrite: true,
-      depthTest: true,
-      side: THREE.FrontSide,
-    });
-    applyDiverRimShader(tankBottomMat, this.sharedLightUniforms, {
-      rimHex: 0x354852,
-      rimStrength: 0.010,
-      rimPower: 4.20,
-      bodyFill: 1.45,
-      spillWeight: 0.24,
-      specWeight: 0.010,
-      specPower: 14.0,
-      torchRimTint: 0.15,
-    });
-
-    // 4d. Dark vulcanized silicone mask strap (sleek dark rubber band — subtle sheen, not pale stripes)
-    const maskStrapMat = new THREE.MeshStandardMaterial({
-      color: 0x34424e,
-      roughness: 0.64,
-      roughnessMap: tex.neopreneRoughness,
-      normalMap: tex.neopreneNormal,
-      normalScale: new THREE.Vector2(0.16, 0.16),
-      metalness: 0.06,
-      transparent: false,
-      opacity: 1.0,
-      depthWrite: true,
-      depthTest: true,
-      side: THREE.FrontSide,
-    });
-    applyDiverRimShader(maskStrapMat, this.sharedLightUniforms, {
-      rimHex: 0x5a8496,
-      rimStrength: 0.38,
-      rimPower: 2.1,
-      bodyFill: 0.92,
-      spillWeight: 0.80,
-      specWeight: 0.22,
-      specPower: 26.0,
-      torchRimTint: 0.45,
-      bounceWeight: 0.40,
-    });
-
-    // 5. Opaque heavy vulcanized split jet-fin rubber (independent vertex-shader bend uniforms)
-    const makeFinMaterial = (flexUniforms: { uFinBend: { value: number }; uFinTwist: { value: number } }) => {
-      const m = new THREE.MeshStandardMaterial({
-        color: 0x232b32,
-        roughness: 0.62,
-        roughnessMap: tex.neopreneRoughness,
-        normalMap: tex.neopreneNormal,
-        normalScale: new THREE.Vector2(0.16, 0.16),
-        metalness: 0.07,
-        transparent: false,
-        opacity: 1.0,
-        depthWrite: true,
-        depthTest: true,
-        side: THREE.FrontSide,
-      });
-      applyDiverRimShader(m, this.sharedLightUniforms, {
-        rimHex: 0x487080,
-        rimStrength: 0.26,
-        rimPower: 2.25,
-        bodyFill: 1.28,
-        spillWeight: 0.86,
-        specWeight: 0.16,
-        specPower: 20.0,
-        torchRimTint: 0.42,
-        bounceWeight: 0.40,
-        rimUpBias: 0.30,
-        finFlexUniforms: flexUniforms,
-      });
-      return m;
-    };
-    const leftFinMat = makeFinMaterial(this.leftFinUniforms);
-    const rightFinMat = makeFinMaterial(this.rightFinUniforms);
-
-    // 6. Tempered dive mask glass (MeshPhysicalMaterial clearcoat)
-    const maskGlassMat = new THREE.MeshPhysicalMaterial({
-      color: 0x162a34,
-      roughness: 0.07,
-      metalness: 0.10,
-      clearcoat: 1.0,
-      clearcoatRoughness: 0.05,
-      reflectivity: 0.92,
-      emissive: new THREE.Color(0x1f4554),
-      emissiveIntensity: 0.28,
-      transparent: false,
-      opacity: 1.0,
-      depthWrite: true,
-      depthTest: true,
-    });
-    applyDiverRimShader(maskGlassMat, this.sharedLightUniforms, {
-      rimHex: 0x7cc0d4,
-      rimStrength: 0.50,
-      rimPower: 2.30,
-      bodyFill: 0.40,
-      spillWeight: 1.15,
-      specWeight: 0.78,
-      specPower: 64.0,
-      torchRimTint: 0.72,
     });
 
     this.torchLensMaterial = new THREE.MeshStandardMaterial({
@@ -1479,6 +1168,8 @@ export class DiverRig {
       emissiveIntensity: 3.4,
     });
 
+    // The backup light has no separate housing on the model (it rides on the mask strap); its
+    // lens material stays exposed for AbyssSceneRig's torch-mode emissive switching.
     this.backupLensMaterial = new THREE.MeshStandardMaterial({
       color: 0xd8e4f0,
       roughness: 0.2,
@@ -1496,912 +1187,44 @@ export class DiverRig {
     });
 
     // =========================================================================
-    // 0. SKELETON HIERARCHY (exact same pivot positions & parenting as Animator)
-    // =========================================================================
-    const B_ROOT = 0;
-    const B_TORSO = 1;
-    const B_HEAD = 2;
-    const B_R_SHOULDER = 3;
-    const B_R_ELBOW = 4;
-    const B_L_SHOULDER = 5;
-    const B_L_ELBOW = 6;
-    const B_L_HIP = 7;
-    const B_L_KNEE = 8;
-    const B_L_ANKLE = 9;
-    const B_R_HIP = 10;
-    const B_R_KNEE = 11;
-    const B_R_ANKLE = 12;
-
-    this.rootBone.name = 'RootBone';
-    this.root.add(this.rootBone);
-
-    this.torsoPivot.name = 'TorsoPivot';
-    this.root.add(this.torsoPivot);
-
-    this.headPivot.name = 'HeadPivot';
-    this.headPivot.position.set(0, 0.164, -0.454);
-    this.torsoPivot.add(this.headPivot);
-
-    this.rightShoulder.name = 'RightShoulder';
-    this.rightShoulder.position.set(0.22, -0.02, -0.29);
-    this.torsoPivot.add(this.rightShoulder);
-
-    this.rightElbow.name = 'RightElbow';
-    this.rightElbow.position.set(0, 0, -0.28);
-    this.rightShoulder.add(this.rightElbow);
-
-    this.leftShoulder.name = 'LeftShoulder';
-    this.leftShoulder.position.set(-0.22, -0.02, -0.29);
-    this.torsoPivot.add(this.leftShoulder);
-
-    this.leftElbow.name = 'LeftElbow';
-    this.leftElbow.position.set(0, 0, -0.28);
-    this.leftShoulder.add(this.leftElbow);
-
-    this.leftHip.name = 'LeftHip';
-    this.leftHip.position.set(-0.115, -0.02, 0.29);
-    this.root.add(this.leftHip);
-
-    this.leftKnee.name = 'LeftKnee';
-    this.leftKnee.position.set(0, 0, 0.41);
-    this.leftHip.add(this.leftKnee);
-
-    this.leftAnkle.name = 'LeftAnkle';
-    this.leftAnkle.position.set(0, -0.01, 0.41);
-    this.leftKnee.add(this.leftAnkle);
-
-    this.rightHip.name = 'RightHip';
-    this.rightHip.position.set(0.115, -0.02, 0.29);
-    this.root.add(this.rightHip);
-
-    this.rightKnee.name = 'RightKnee';
-    this.rightKnee.position.set(0, 0, 0.41);
-    this.rightHip.add(this.rightKnee);
-
-    this.rightAnkle.name = 'RightAnkle';
-    this.rightAnkle.position.set(0, -0.01, 0.41);
-    this.rightKnee.add(this.rightAnkle);
-
-    const bones: THREE.Bone[] = [
-      this.rootBone,
-      this.torsoPivot,
-      this.headPivot,
-      this.rightShoulder,
-      this.rightElbow,
-      this.leftShoulder,
-      this.leftElbow,
-      this.leftHip,
-      this.leftKnee,
-      this.leftAnkle,
-      this.rightHip,
-      this.rightKnee,
-      this.rightAnkle,
-    ];
-
-    // =========================================================================
-    // 1. UNIFIED SKINNED ANATOMICAL WETSUIT (1 draw call, zero joint ring seams!)
-    //    Torso + Neck + Hood + Continuous Arms/Gloves + Continuous Legs/Booties
-    // =========================================================================
-    const wetsuitParts: THREE.BufferGeometry[] = [];
-
-    // 1a. Sculpted torso & pelvis (natural lifted athletic hooded neck rising cleanly out of broad
-    //     trapezius/shoulders into the hooded head above the twin tanks)
-    const torsoRings: LoftRing[] = [
-      // Upper hooded neck tucked seamlessly into hood skull base at headPivot (0, 0.164, -0.454)
-      { z: -0.482, rx: 0.068, ry: 0.066, cy: 0.178 },
-      { z: -0.454, rx: 0.074, ry: 0.072, cy: 0.158 },
-      { z: -0.418, rx: 0.084, ry: 0.077, cy: 0.126 },
-      { z: -0.380, rx: 0.106, ry: 0.082, cy: 0.084 },
-      { z: -0.340, rx: 0.156, ry: 0.090, cy: 0.042, topScale: 1.04, botScale: 0.96 },
-      // Broad muscular shoulders & trapezius yoke
-      { z: -0.295, rx: 0.212, ry: 0.102, cy: 0.004, topScale: 0.98, botScale: 0.98 },
-      { z: -0.215, rx: 0.214, ry: 0.112, cy: -0.006, topScale: 0.92, botScale: 1.07 },
-      // Ribcage / lats tapering cleanly toward waist (low-profile backplate seat)
-      { z: -0.110, rx: 0.186, ry: 0.105, cy: -0.009, topScale: 0.90, botScale: 1.06 },
-      { z: -0.010, rx: 0.158, ry: 0.096, cy: -0.009, topScale: 0.90, botScale: 1.03 },
-      // Anatomical waist taper
-      { z: 0.075, rx: 0.148, ry: 0.093, cy: -0.008, topScale: 0.92, botScale: 0.98 },
-      // Iliac crest & sculpted dorsal glute fullness bridging cleanly to upper thighs
-      { z: 0.165, rx: 0.174, ry: 0.104, cy: -0.006, topScale: 1.04, botScale: 0.96 },
-      { z: 0.245, rx: 0.184, ry: 0.107, cy: -0.009, topScale: 1.09, botScale: 0.95 },
-      { z: 0.295, rx: 0.174, ry: 0.100, cy: -0.014, topScale: 1.06, botScale: 0.94 },
-      { z: 0.340, rx: 0.128, ry: 0.078, cy: -0.018 },
-      { z: 0.370, rx: 0.058, ry: 0.042, cy: -0.022 },
-      { z: 0.384, rx: 0.001, ry: 0.001, cy: -0.022 },
-    ];
-    wetsuitParts.push(
-      bakeSkinnedPart(
-        buildLoftedTube(torsoRings, 20, 1.5, 1.6),
-        (_x, _y, z) => {
-          if (z < -0.375) {
-            const wHead = smoothstep(-0.375, -0.455, z);
-            return [B_TORSO, B_HEAD, 0, 0, 1 - wHead, wHead, 0, 0];
-          }
-          const wPelvis = smoothstep(0.04, 0.21, z);
-          return [B_TORSO, B_ROOT, 0, 0, 1 - wPelvis, wPelvis, 0, 0];
-        },
-        undefined,
-        undefined,
-        undefined,
-        undefined,
-        (_x, y, z) => smoothstep(-0.340, -0.430, z) * smoothstep(0.04, 0.12, y) * 0.85
-      )
-    );
-
-    // Smooth deltoid shoulder caps bridging torso to both arms seamlessly
-    for (const side of [-1, 1] as const) {
-      const shoulderBone = side < 0 ? B_L_SHOULDER : B_R_SHOULDER;
-      wetsuitParts.push(
-        bakeSkinnedPart(
-          new THREE.SphereGeometry(0.084, 16, 12),
-          (x, _y, _z) => {
-            const wArm = smoothstep(0.145, 0.245, Math.abs(x));
-            return [B_TORSO, shoulderBone, 0, 0, 1 - wArm, wArm, 0, 0];
-          },
-          [side * 0.204, -0.014, -0.286],
-          undefined,
-          [1.04, 0.93, 1.12],
-          [0.6, 0.6]
-        )
-      );
-    }
-
-    // 1b. Sculpted anatomical neoprene dive hood lofted along the cranial vertical axis
-    //     (hooded nape/jaw -> rounded occiput & temples -> full human cranium -> smooth domed crown)
-    //     pitched gently forward-down (-0.12 rad) in natural horizontal swim trim at headPivot (0, 0.164, -0.454).
-    //     Under rotX = -PI/2 - 0.12: loft +Z -> cranial +Y (crown), loft +Y -> face (-Z), loft -Y -> occiput (+Z).
-    const hoodCranialRings: LoftRing[] = [
-      { z: -0.078, rx: 0.001, ry: 0.001, cy: -0.012 },
-      { z: -0.058, rx: 0.062, ry: 0.070, cy: 0.000, topScale: 1.10, botScale: 0.86 },
-      { z: -0.025, rx: 0.074, ry: 0.084, cy: 0.008, topScale: 1.14, botScale: 0.88 },
-      { z: 0.012, rx: 0.084, ry: 0.094, cy: 0.005, topScale: 1.09, botScale: 0.96 },
-      { z: 0.055, rx: 0.094, ry: 0.106, cy: -0.003, topScale: 1.03, botScale: 1.05 },
-      { z: 0.096, rx: 0.098, ry: 0.111, cy: -0.006, topScale: 0.99, botScale: 1.08 },
-      { z: 0.132, rx: 0.090, ry: 0.102, cy: -0.004, topScale: 0.97, botScale: 1.04 },
-      { z: 0.160, rx: 0.071, ry: 0.081, cy: -0.002 },
-      { z: 0.175, rx: 0.043, ry: 0.049, cy: 0.000 },
-      { z: 0.183, rx: 0.018, ry: 0.021, cy: 0.000 },
-      { z: 0.186, rx: 0.001, ry: 0.001, cy: 0.000 },
-    ];
-    wetsuitParts.push(
-      bakeSkinnedPart(
-        buildLoftedTube(hoodCranialRings, 22, 1.0, 1.0),
-        () => [B_HEAD, 0, 0, 0, 1, 0, 0, 0],
-        [0, 0.164 + 0.014, -0.454 - 0.072],
-        [-Math.PI / 2 - 0.12, 0, 0],
-        undefined,
-        undefined,
-        () => 1.0
-      )
-    );
-
-    // 1c. Continuous Skinned Right Arm (shoulder -> bicep -> smooth elbow -> tapered forearm -> glove)
-    // Built in rightShoulder-local Z (0 at shoulder, -0.28 at elbow, -0.64 at fingertips),
-    // then baked to root bind position (0.22, -0.02, -0.29).
-    const rightArmRings: LoftRing[] = [
-      { z: 0.050, rx: 0.001, ry: 0.001 },
-      { z: 0.032, rx: 0.052, ry: 0.050 },
-      { z: -0.005, rx: 0.067, ry: 0.064 },
-      { z: -0.075, rx: 0.063, ry: 0.065, cy: -0.003 },
-      { z: -0.155, rx: 0.056, ry: 0.056 },
-      // Smooth continuous elbow transition (centered at z = -0.28)
-      { z: -0.220, rx: 0.052, ry: 0.051 },
-      { z: -0.255, rx: 0.050, ry: 0.049 },
-      { z: -0.285, rx: 0.051, ry: 0.050 },
-      { z: -0.315, rx: 0.054, ry: 0.052 },
-      // Tapered forearm
-      { z: -0.375, rx: 0.050, ry: 0.047 },
-      { z: -0.445, rx: 0.043, ry: 0.039 },
-      { z: -0.505, rx: 0.039, ry: 0.034 },
-      // Soft glove cuff flare
-      { z: -0.522, rx: 0.044, ry: 0.038 },
-      { z: -0.542, rx: 0.042, ry: 0.035 },
-      // Contoured grip palm around torch handle
-      { z: -0.585, rx: 0.048, ry: 0.035, cy: -0.006 },
-      { z: -0.625, rx: 0.044, ry: 0.031, cy: -0.010 },
-      { z: -0.648, rx: 0.028, ry: 0.020, cy: -0.012 },
-      { z: -0.656, rx: 0.001, ry: 0.001, cy: -0.012 },
-    ];
-    const rightArmWeight: SkinWeightFn = (_x, _y, z) => {
-      // Convert root z back to shoulder-local z (shoulder is at z = -0.29)
-      const zl = z - -0.29;
-      if (zl > -0.05) {
-        const wSh = smoothstep(0.045, -0.045, zl);
-        return [B_TORSO, B_R_SHOULDER, 0, 0, 1 - wSh, wSh, 0, 0];
-      }
-      const wEl = smoothstep(-0.215, -0.345, zl);
-      return [B_R_SHOULDER, B_R_ELBOW, 0, 0, 1 - wEl, wEl, 0, 0];
-    };
-    wetsuitParts.push(
-      bakeSkinnedPart(buildLoftedTube(rightArmRings, 16, 0.85, 1.5), rightArmWeight, [0.22, -0.02, -0.29]),
-      // Rounded gloved fingers gripping torch barrel (root bind offset = rightElbow (0.22, -0.02, -0.57))
-      bakeSkinnedPart(
-        buildRoundedDigit([-0.024, -0.018, -0.330], 0.056, 0.013, 0.010, 0.04, 0.70, 10),
-        () => [B_R_ELBOW, 0, 0, 0, 1, 0, 0, 0],
-        [0.22, -0.02, -0.57]
-      ),
-      bakeSkinnedPart(
-        buildRoundedDigit([-0.006, -0.020, -0.334], 0.060, 0.0135, 0.0105, 0.01, 0.72, 10),
-        () => [B_R_ELBOW, 0, 0, 0, 1, 0, 0, 0],
-        [0.22, -0.02, -0.57]
-      ),
-      bakeSkinnedPart(
-        buildRoundedDigit([0.012, -0.020, -0.332], 0.058, 0.013, 0.010, -0.02, 0.72, 10),
-        () => [B_R_ELBOW, 0, 0, 0, 1, 0, 0, 0],
-        [0.22, -0.02, -0.57]
-      ),
-      bakeSkinnedPart(
-        buildRoundedDigit([0.028, -0.018, -0.324], 0.049, 0.0115, 0.009, -0.05, 0.70, 10),
-        () => [B_R_ELBOW, 0, 0, 0, 1, 0, 0, 0],
-        [0.22, -0.02, -0.57]
-      ),
-      bakeSkinnedPart(
-        buildRoundedDigit([-0.040, 0.004, -0.292], 0.060, 0.015, 0.0115, 0.36, 0.24, 10),
-        () => [B_R_ELBOW, 0, 0, 0, 1, 0, 0, 0],
-        [0.22, -0.02, -0.57]
-      )
-    );
-
-    // 1d. Continuous Skinned Left Arm + Hero Close-Up Wrist-Zoom Glove & Rounded Fingers
-    //     (22 radial segments along arm/palm + 14-seg rounded dome fingertips for crisp ?wrist=1!)
-    const leftArmRings: LoftRing[] = [
-      { z: 0.050, rx: 0.001, ry: 0.001 },
-      { z: 0.032, rx: 0.052, ry: 0.050 },
-      { z: -0.005, rx: 0.067, ry: 0.064 },
-      { z: -0.075, rx: 0.063, ry: 0.065, cy: -0.003 },
-      { z: -0.155, rx: 0.056, ry: 0.056 },
-      // Smooth dense elbow bend transition (centered at z = -0.28)
-      { z: -0.215, rx: 0.053, ry: 0.052, cy: -0.002 },
-      { z: -0.248, rx: 0.052, ry: 0.050, cy: -0.002 },
-      { z: -0.280, rx: 0.053, ry: 0.051, cy: -0.002 },
-      { z: -0.312, rx: 0.056, ry: 0.053, cy: -0.002 },
-      // Tapered anatomical forearm beneath wrist console (console center = z -0.455)
-      { z: -0.355, rx: 0.054, ry: 0.050, cy: -0.002 },
-      { z: -0.415, rx: 0.049, ry: 0.044, cy: -0.002 },
-      { z: -0.465, rx: 0.045, ry: 0.040, cy: -0.002 },
-      { z: -0.500, rx: 0.042, ry: 0.035, cy: -0.002 },
-      // Soft beveled neoprene glove cuff transition (no hard step)
-      { z: -0.512, rx: 0.046, ry: 0.038, cy: -0.002 },
-      { z: -0.530, rx: 0.046, ry: 0.037, cy: -0.002 },
-      { z: -0.546, rx: 0.044, ry: 0.032, cy: -0.002 },
-      // Smooth anatomical gloved metacarpal palm flowing seamlessly into finger knuckles
-      { z: -0.572, rx: 0.049, ry: 0.025, cx: 0.004, cy: -0.002, topScale: 1.04, botScale: 0.96 },
-      { z: -0.600, rx: 0.051, ry: 0.021, cx: 0.002, cy: -0.003, topScale: 1.02, botScale: 0.96 },
-      { z: -0.620, rx: 0.047, ry: 0.017, cx: 0.000, cy: -0.003, topScale: 1.00, botScale: 0.98 },
-      { z: -0.634, rx: 0.039, ry: 0.013, cx: 0.000, cy: -0.004 },
-      { z: -0.642, rx: 0.001, ry: 0.001, cx: 0.000, cy: -0.005 },
-    ];
-    const leftArmWeight: SkinWeightFn = (_x, _y, z) => {
-      const zl = z - -0.29;
-      if (zl > -0.05) {
-        const wSh = smoothstep(0.045, -0.045, zl);
-        return [B_TORSO, B_L_SHOULDER, 0, 0, 1 - wSh, wSh, 0, 0];
-      }
-      const wEl = smoothstep(-0.210, -0.350, zl);
-      return [B_L_SHOULDER, B_L_ELBOW, 0, 0, 1 - wEl, wEl, 0, 0];
-    };
-    const leftHandBind: [number, number, number] = [-0.22, -0.02, -0.57];
-    const leftElbowOnly: SkinWeightFn = () => [B_L_ELBOW, 0, 0, 0, 1, 0, 0, 0];
-    wetsuitParts.push(
-      bakeSkinnedPart(buildLoftedTube(leftArmRings, 22, 0.9, 1.8), leftArmWeight, [-0.22, -0.02, -0.29]),
-      // Smooth sculpted thenar thumb-web pad blending palm seamlessly into opposed thumb (+X)
-      bakeSkinnedPart(
-        new THREE.SphereGeometry(0.024, 14, 12),
-        leftElbowOnly,
-        [-0.22 + 0.036, -0.02 - 0.006, -0.57 - 0.290],
-        undefined,
-        [1.06, 0.82, 1.35]
-      ),
-      // Opposed left thumb (+X inner side) with smooth hemispherical rounded tip
-      bakeSkinnedPart(
-        buildRoundedDigit([0.042, -0.005, -0.292], 0.070, 0.0160, 0.0124, 0.40, 0.16, 14),
-        leftElbowOnly,
-        leftHandBind
-      ),
-      // Index finger (+X side, next to thumb)
-      bakeSkinnedPart(
-        buildRoundedDigit([0.031, -0.003, -0.334], 0.082, 0.0138, 0.0108, 0.042, 0.14, 14),
-        leftElbowOnly,
-        leftHandBind
-      ),
-      // Middle finger (longest)
-      bakeSkinnedPart(
-        buildRoundedDigit([0.010, -0.002, -0.338], 0.090, 0.0142, 0.0112, 0.006, 0.16, 14),
-        leftElbowOnly,
-        leftHandBind
-      ),
-      // Ring finger
-      bakeSkinnedPart(
-        buildRoundedDigit([-0.011, -0.003, -0.336], 0.084, 0.0136, 0.0106, -0.020, 0.18, 14),
-        leftElbowOnly,
-        leftHandBind
-      ),
-      // Pinky finger (-X outer side)
-      bakeSkinnedPart(
-        buildRoundedDigit([-0.031, -0.004, -0.330], 0.068, 0.0120, 0.0094, -0.062, 0.20, 14),
-        leftElbowOnly,
-        leftHandBind
-      )
-    );
-
-    // 1e. Continuous Skinned Anatomical Legs (hip -> thigh -> blended knee -> calf bulge -> blended ankle -> bootie)
-    //     ONE unbroken loft per leg (18 radial segments): ZERO knee/ankle/hip ring seams!
-    for (const side of [-1, 1] as const) {
-      const hipBone = side < 0 ? B_L_HIP : B_R_HIP;
-      const kneeBone = side < 0 ? B_L_KNEE : B_R_KNEE;
-      const ankleBone = side < 0 ? B_L_ANKLE : B_R_ANKLE;
-
-      // Coordinates in hip-local space (hip = 0, knee = 0.41, ankle = 0.82, y = -0.01)
-      const legRings: LoftRing[] = [
-        // Upper hip / glute transition nestled seamlessly inside pelvis
-        { z: -0.072, rx: 0.001, ry: 0.001, cx: -side * 0.032, cy: 0.004 },
-        { z: -0.048, rx: 0.066, ry: 0.068, cx: -side * 0.024, cy: 0.006 },
-        { z: -0.010, rx: 0.086, ry: 0.085, cx: -side * 0.010, cy: 0.008, topScale: 1.08, botScale: 0.96 },
-        // Muscular upper thigh (quads & hamstrings)
-        { z: 0.045, rx: 0.090, ry: 0.089, cx: 0.0, cy: 0.006, topScale: 1.07, botScale: 0.98 },
-        { z: 0.135, rx: 0.083, ry: 0.082, cx: -side * 0.002, cy: 0.003, topScale: 1.04, botScale: 1.02 },
-        { z: 0.235, rx: 0.073, ry: 0.072, cx: -side * 0.004, cy: 0.001 },
-        // Smooth anatomical taper into rounded knee joint (pivot at z = 0.41)
-        { z: 0.325, rx: 0.064, ry: 0.063, cx: -side * 0.004, cy: 0.000 },
-        { z: 0.368, rx: 0.060, ry: 0.060, cx: -side * 0.003, cy: -0.001, topScale: 0.98, botScale: 1.05 },
-        { z: 0.405, rx: 0.058, ry: 0.059, cx: -side * 0.002, cy: -0.002, topScale: 0.96, botScale: 1.07 },
-        { z: 0.440, rx: 0.058, ry: 0.059, cx: -side * 0.001, cy: -0.001, topScale: 0.98, botScale: 1.04 },
-        { z: 0.480, rx: 0.062, ry: 0.064, cx: 0.0, cy: 0.004, topScale: 1.07, botScale: 0.96 },
-        // Sculpted gastrocnemius calf muscle bulge (pronounced dorsal +Y contour, straighter ventral shin)
-        { z: 0.535, rx: 0.066, ry: 0.072, cx: 0.0, cy: 0.011, topScale: 1.15, botScale: 0.88 },
-        { z: 0.595, rx: 0.062, ry: 0.067, cx: 0.0, cy: 0.009, topScale: 1.13, botScale: 0.90 },
-        // Graceful soleus & Achilles tendon taper toward slender ankle
-        { z: 0.660, rx: 0.051, ry: 0.054, cx: 0.0, cy: 0.003, topScale: 1.04, botScale: 0.96 },
-        { z: 0.720, rx: 0.043, ry: 0.046, cx: 0.0, cy: -0.002 },
-        // Smooth rounded ankle transition (pivot at z = 0.82, y = -0.01)
-        { z: 0.768, rx: 0.040, ry: 0.043, cx: 0.0, cy: -0.006 },
-        { z: 0.805, rx: 0.042, ry: 0.044, cx: 0.0, cy: -0.009 },
-        { z: 0.840, rx: 0.046, ry: 0.046, cx: 0.0, cy: -0.011 },
-        // Neoprene dive bootie seating smoothly inside the fin's foot pocket
-        { z: 0.890, rx: 0.048, ry: 0.042, cx: 0.0, cy: -0.012 },
-        { z: 0.935, rx: 0.039, ry: 0.030, cx: 0.0, cy: -0.012 },
-        { z: 0.955, rx: 0.001, ry: 0.001, cx: 0.0, cy: -0.012 },
-      ];
-
-      const legWeight: SkinWeightFn = (_x, _y, z) => {
-        // Convert root z back to hip-local z (hip is at z = 0.29)
-        const zl = z - 0.29;
-        if (zl < 0.07) {
-          const wHip = smoothstep(-0.055, 0.065, zl);
-          return [B_ROOT, hipBone, 0, 0, 1 - wHip, wHip, 0, 0];
-        }
-        if (zl < 0.50) {
-          const wKnee = smoothstep(0.335, 0.485, zl);
-          return [hipBone, kneeBone, 0, 0, 1 - wKnee, wKnee, 0, 0];
-        }
-        const wAnkle = smoothstep(0.755, 0.865, zl);
-        return [kneeBone, ankleBone, 0, 0, 1 - wAnkle, wAnkle, 0, 0];
-      };
-
-      wetsuitParts.push(
-        bakeSkinnedPart(
-          buildLoftedTube(legRings, 18, 0.9, 2.2),
-          legWeight,
-          [side * 0.115, -0.02, 0.29],
-          undefined,
-          undefined,
-          undefined,
-          // Subtle rim/fill lift on the legs so the near thighs read as rounded neoprene volume,
-          // not flat dark tubes (strongest on the upper/dorsal surface, fading toward the booties)
-          (_x, y, z) => 0.42 * smoothstep(-0.06, 0.06, y) * (1 - 0.5 * smoothstep(0.6, 1.2, z))
-        )
-      );
-    }
-
-    const wetsuitGeo = mergeParts(wetsuitParts);
-    const wetsuitSkinnedMesh = new THREE.SkinnedMesh(wetsuitGeo, neopreneMat);
-    wetsuitSkinnedMesh.name = 'DiverWetsuitSkinned';
-    wetsuitSkinnedMesh.castShadow = true;
-    wetsuitSkinnedMesh.receiveShadow = true;
-    wetsuitSkinnedMesh.frustumCulled = false;
-    this.root.add(wetsuitSkinnedMesh);
-
-    this.root.updateMatrixWorld(true);
-    const skeleton = new THREE.Skeleton(bones);
-    wetsuitSkinnedMesh.bind(skeleton);
-
-    // Realistic head proportion: the hooded head (skinned hood + all head hardware parented to
-    // headPivot) is scaled up AFTER binding so the bind inverses stay unscaled and the bone scale
-    // carries through skinning. Hood width ~0.25m vs the twinset's ~0.27m across both barrels.
-    this.headPivot.scale.setScalar(HEAD_SCALE);
-
-    // =========================================================================
-    // 2. BCD WING + HARNESS, TWIN ROUNDED STEEL TANKS & REGULATOR HOSES
+    // 2. TORSO MOUNTS: BCD swell target, back-tank PSI LED bar in the twinset valley, rim light
     // =========================================================================
     this.bcdSwellGroup.name = 'BcdSwellGroup';
     this.torsoPivot.add(this.bcdSwellGroup);
 
-    const bcdParts: THREE.BufferGeometry[] = [];
-    for (const side of [-1, 1] as const) {
-      // Sleek, low-profile technical wing tucked flatly beneath the beveled steel backplate edges
-      // so the crisp angular backplate (not a puffy curved roll) frames the twin cylinder ends
-      const wingRings: LoftRing[] = [
-        { z: -0.215, rx: 0.002, ry: 0.002, cx: side * 0.122, cy: 0.094 },
-        { z: -0.160, rx: 0.032, ry: 0.018, cx: side * 0.138, cy: 0.090 },
-        { z: -0.050, rx: 0.040, ry: 0.021, cx: side * 0.150, cy: 0.086 },
-        { z: 0.070, rx: 0.042, ry: 0.022, cx: side * 0.150, cy: 0.084 },
-        { z: 0.155, rx: 0.032, ry: 0.018, cx: side * 0.134, cy: 0.083 },
-        { z: 0.195, rx: 0.018, ry: 0.012, cx: side * 0.104, cy: 0.082 },
-        { z: 0.212, rx: 0.002, ry: 0.002, cx: side * 0.072, cy: 0.082 },
-      ];
-      bcdParts.push(bakeGeo(buildLoftedTube(wingRings, 14, 0.8, 1.2)));
-
-      // Backplate-to-chest continuous technical harness shoulder straps (visible over broad shoulders)
-      bcdParts.push(
-        bakeGeo(
-          buildWebbingStrap(
-            [
-              new THREE.Vector3(side * 0.114, 0.108, -0.182),
-              new THREE.Vector3(side * 0.152, 0.108, -0.286),
-              new THREE.Vector3(side * 0.166, 0.028, -0.348),
-              new THREE.Vector3(side * 0.148, -0.092, -0.268),
-              new THREE.Vector3(side * 0.124, -0.108, -0.130),
-              new THREE.Vector3(side * 0.102, -0.100, 0.010),
-              new THREE.Vector3(side * 0.088, -0.096, 0.102),
-            ],
-            0.050,
-            0.012,
-            20,
-            new THREE.Vector3(0, 1, 0)
-          )
-        )
-      );
-
-      bcdParts.push(
-        bakeGeo(
-          buildBeveledBlock(0.052, 0.088, 0.122, 0.012, 0.006),
-          [side * 0.172, -0.016, 0.105],
-          [0, 0, side * 0.14],
-          undefined,
-          [2.0, 2.0]
-        )
-      );
-    }
-
-    // Rear lower wing bridge tucked cleanly underneath backplate rear edge
-    bcdParts.push(
-      bakeGeo(
-        buildBeveledBlock(0.18, 0.016, 0.055, 0.014, 0.004),
-        [0, 0.080, 0.185],
-        undefined,
-        undefined,
-        [1.5, 1.5]
-      )
-    );
-
-    // Waist webbing belt wrapping around anatomical waist
-    const waistPts: THREE.Vector3[] = [];
-    const waistSegs = 22;
-    for (let i = 0; i <= waistSegs; i++) {
-      const ang = (i / waistSegs) * Math.PI * 2;
-      waistPts.push(
-        new THREE.Vector3(
-          Math.cos(ang) * 0.160,
-          -0.008 + Math.sin(ang) * 0.101,
-          0.102
-        )
-      );
-    }
-    bcdParts.push(
-      bakeGeo(buildWebbingStrap(waistPts, 0.052, 0.012, 24, new THREE.Vector3(0, 0, 1)))
-    );
-
-    // Chest sternum webbing strap
-    bcdParts.push(
-      bakeGeo(
-        buildWebbingStrap(
-          [
-            new THREE.Vector3(-0.140, -0.112, -0.205),
-            new THREE.Vector3(-0.070, -0.128, -0.208),
-            new THREE.Vector3(0.0, -0.132, -0.209),
-            new THREE.Vector3(0.070, -0.128, -0.208),
-            new THREE.Vector3(0.140, -0.112, -0.205),
-          ],
-          0.028,
-          0.009,
-          10,
-          new THREE.Vector3(0, -1, 0)
-        )
-      )
-    );
-
-    // Technical cave-diving crotch strap (tucked cleanly under rear backplate edge, no gap glint)
-    bcdParts.push(
-      bakeGeo(
-        buildWebbingStrap(
-          [
-            new THREE.Vector3(0, 0.082, 0.215),
-            new THREE.Vector3(0, 0.076, 0.315),
-            new THREE.Vector3(0, 0.008, 0.386),
-            new THREE.Vector3(0, -0.074, 0.362),
-            new THREE.Vector3(0, -0.112, 0.250),
-            new THREE.Vector3(0, -0.114, 0.112),
-          ],
-          0.044,
-          0.010,
-          18,
-          new THREE.Vector3(1, 0, 0)
-        )
-      )
-    );
-
-    const bcdMesh = new THREE.Mesh(mergeParts(bcdParts), webbingMat);
-    bcdMesh.castShadow = true;
-    bcdMesh.receiveShadow = true;
-    this.bcdSwellGroup.add(bcdMesh);
-
-    // Twin long steel scuba cylinders lying flat on the backplate parallel to the spine, running
-    // from the valve necks just past the shoulders (z ~ -0.35) down onto the hips (z ~ +0.42), with
-    // a clear ~4.4cm valley between the barrels so they read as two separate cylinders rather than
-    // one backpack block. (tankPitch is declared with the tank material above so the shader axis
-    // matches the geometry.) tankY is the axis height at z = 0: barrel undersides rest on the
-    // backplate and the bottoms clear the glutes/thighs.
-    const tankX = 0.078;
-    const tankY = 0.168;
-    const tankZ = 0.000;
-    const cosP = Math.cos(tankPitch);
-    const sinP = Math.sin(tankPitch);
-    const tankPt = (x: number, dy: number, dz: number): [number, number, number] => [
-      x,
-      tankY + dy * cosP - dz * sinP,
-      tankZ + dy * sinP + dz * cosP,
-    ];
-    const tankRotX = Math.PI / 2 + tankPitch;
-    // Valve bodies sit just beyond the neck tip (TANK_NECK_TOP) above the shoulders, behind the hood
-    const valveDz = TANK_NECK_TOP - 0.022;
-    // Isolation manifold crossbar rides slightly dorsal of the valve axis so it shows over the
-    // tank shoulders from the chase camera
-    const manifoldDy = 0.008;
-    // First stages: DIN turrets mounted on top of each valve body (pointing dorsally & outboard)
-    const firstStageDy = 0.034;
-
-    // 2a. Wet steel cylinders (neck, shoulder, long barrel, domed bottom in one lathe each)
-    //     + DIN first stages
-    const tankLathe = buildSteelTankLathe();
-    const tankBarrelParts: THREE.BufferGeometry[] = [
-      bakeGeo(tankLathe.clone(), [-tankX, tankY, tankZ], [tankRotX, 0, 0], undefined, [1.2, 2.0]),
-      bakeGeo(tankLathe, [tankX, tankY, tankZ], [tankRotX, 0, 0], undefined, [1.2, 2.0]),
-      // Left & right DIN first-stage regulator turrets & hose port swivels
-      bakeGeo(new THREE.CylinderGeometry(0.0170, 0.0180, 0.034, 12), tankPt(tankX + 0.006, firstStageDy, valveDz - 0.004), [tankPitch, 0, -0.38]),
-      bakeGeo(new THREE.CylinderGeometry(0.0170, 0.0180, 0.034, 12), tankPt(-(tankX + 0.006), firstStageDy, valveDz - 0.004), [tankPitch, 0, 0.38]),
-      bakeGeo(new THREE.CylinderGeometry(0.0085, 0.0085, 0.024, 8), tankPt(tankX + 0.022, firstStageDy + 0.004, valveDz - 0.004), [0, 0, Math.PI / 2]),
-      bakeGeo(new THREE.CylinderGeometry(0.0085, 0.0085, 0.024, 8), tankPt(-(tankX + 0.022), firstStageDy + 0.004, valveDz - 0.004), [0, 0, Math.PI / 2]),
-    ];
-
-    const tankBarrelsMesh = new THREE.Mesh(mergeParts(tankBarrelParts), tankBarrelMat);
-    tankBarrelsMesh.castShadow = true;
-    tankBarrelsMesh.receiveShadow = true;
-    this.torsoPivot.add(tankBarrelsMesh);
-
-    // 2b. Dead-matte twinset center spine bridge + narrow PSI bar housing sunk deep into the valley
-    //     between the barrels (barrel crowns stand ~3.5cm proud of it so the two cylinders read as
-    //     separate round barrels, not one block bridged across the top)
-    const tankBottomParts: THREE.BufferGeometry[] = [
-      bakeGeo(buildBeveledBlock(0.022, 0.070, 0.360, 0.004, 0.002), tankPt(0, -0.016, 0.030), [tankPitch, 0, 0]),
-      bakeGeo(buildBeveledBlock(0.044, 0.016, 0.330, 0.005, 0.003), tankPt(0, 0.008, 0.020), [tankPitch, 0, 0]),
-    ];
-
-    const tankBottomsMesh = new THREE.Mesh(mergeParts(tankBottomParts), tankBottomMat);
-    tankBottomsMesh.castShadow = true;
-    tankBottomsMesh.receiveShadow = true;
-    this.torsoPivot.add(tankBottomsMesh);
-
-    // 2c. Subdued brushed gunmetal/stainless scuba hardware:
-    //     wide flat twin tank bands, beveled backplate side/rear edge frame, manifold crossbar,
-    //     valve pillars, shoulder strap triglides, harness buckles & D-rings
-    // Two stainless bands per cylinder at ~1/4 and ~2/3 of the barrel (own lighter material), kept
-    // well clear of the bottom end so they never frame the end like an eyepiece ring
-    const tankBandLathe = buildTankBandLathe();
-    const bandParts: THREE.BufferGeometry[] = [];
-    for (const bandDz of [-0.100, 0.215]) {
-      bandParts.push(
-        bakeGeo(tankBandLathe.clone(), tankPt(-tankX, 0, bandDz), [tankRotX, 0, 0], undefined, [1.0, 0.6]),
-        bakeGeo(tankBandLathe.clone(), tankPt(tankX, 0, bandDz), [tankRotX, 0, 0], undefined, [1.0, 0.6])
-      );
-    }
-    tankBandLathe.dispose();
-    // Polished chrome valve bodies, isolation manifold crossbar & isolator hub (same bright
-    // stainless material as the bands, zero extra draw calls): the bright cross-shape just above
-    // the shoulders marks the far end of the long twinset against the dark hood.
-    for (const side of [-1, 1] as const) {
-      bandParts.push(
-        // DIN neck hex nut & tapered valve pillar rising out of each cylinder neck
-        bakeGeo(new THREE.CylinderGeometry(0.0215, 0.0215, 0.012, 6), tankPt(side * tankX, 0, TANK_NECK_TOP + 0.004), [tankRotX, 0, 0]),
-        bakeGeo(new THREE.CylinderGeometry(0.0135, 0.0160, 0.020, 12), tankPt(side * tankX, 0, valveDz + 0.010), [tankRotX, 0, 0]),
-        // Transverse valve body (runs along X, outlet toward the manifold, handwheel stem outboard)
-        bakeGeo(new THREE.CylinderGeometry(0.0165, 0.0165, 0.044, 14), tankPt(side * tankX, 0.002, valveDz), [0, 0, Math.PI / 2]),
-        // Outboard handwheel stem
-        bakeGeo(new THREE.CylinderGeometry(0.0072, 0.0072, 0.036, 10), tankPt(side * (tankX + 0.036), 0.002, valveDz), [0, 0, Math.PI / 2])
-      );
-    }
-    bandParts.push(
-      // Isolation manifold crossbar bridging the two valve bodies
-      bakeGeo(new THREE.CylinderGeometry(0.0110, 0.0110, tankX * 2.0, 14), tankPt(0, manifoldDy, valveDz), [0, 0, Math.PI / 2]),
-      // Center isolator valve hub on the crossbar + dorsal isolator stem
-      bakeGeo(new THREE.CylinderGeometry(0.0165, 0.0165, 0.034, 14), tankPt(0, manifoldDy, valveDz), [0, 0, Math.PI / 2]),
-      bakeGeo(new THREE.CylinderGeometry(0.0072, 0.0090, 0.030, 10), tankPt(0, manifoldDy + 0.028, valveDz), [tankPitch, 0, 0]),
-      // Knurled metal valve handwheels outboard of each tank shoulder + center isolator handwheel
-      // (bright stainless so they catch a metallic glint above the shoulders in the chase view)
-      bakeGeo(new THREE.CylinderGeometry(0.0240, 0.0240, 0.020, 16), tankPt(-(tankX + 0.062), 0.002, valveDz), [0, 0, Math.PI / 2]),
-      bakeGeo(new THREE.CylinderGeometry(0.0240, 0.0240, 0.020, 16), tankPt(tankX + 0.062, 0.002, valveDz), [0, 0, Math.PI / 2]),
-      bakeGeo(new THREE.CylinderGeometry(0.0200, 0.0200, 0.014, 16), tankPt(0, manifoldDy + 0.050, valveDz), [tankPitch, 0, 0])
-    );
-    const tankBandsMesh = new THREE.Mesh(mergeParts(bandParts), tankBandMat);
-    tankBandsMesh.castShadow = true;
-    tankBandsMesh.receiveShadow = true;
-    this.torsoPivot.add(tankBandsMesh);
-
-    const hardwareParts: THREE.BufferGeometry[] = [];
-    hardwareParts.push(
-      // Contoured stainless backplate beveled edge plate (protrudes cleanly past outer & rear tank edges)
-      bakeGeo(buildBeveledBlock(0.286, 0.015, 0.420, 0.022, 0.005), [0, 0.092, 0.015], [0.035, 0, 0]),
-      // Upper backplate shoulder strap slot flanges framing the neck/shoulders
-      bakeGeo(buildBeveledBlock(0.066, 0.013, 0.070, 0.010, 0.004), [-0.108, 0.100, -0.195], [0.05, 0, 0]),
-      bakeGeo(buildBeveledBlock(0.066, 0.013, 0.070, 0.010, 0.004), [0.108, 0.100, -0.195], [0.05, 0, 0]),
-      // Upper shoulder harness triglides (visible from behind on the shoulder webbing straps)
-      bakeGeo(buildBeveledBlock(0.058, 0.014, 0.026, 0.004, 0.003), [-0.150, 0.111, -0.280], [0.15, 0, 0.14]),
-      bakeGeo(buildBeveledBlock(0.058, 0.014, 0.026, 0.004, 0.003), [0.150, 0.111, -0.280], [0.15, 0, -0.14]),
-      // Waist & chest harness buckles + D-rings
-      bakeGeo(buildBeveledBlock(0.066, 0.016, 0.056, 0.008, 0.004), [0, -0.118, 0.104]),
-      bakeGeo(new THREE.TorusGeometry(0.020, 0.0042, 8, 14), [-0.136, -0.124, -0.232], [Math.PI / 2, 0, 0]),
-      bakeGeo(new THREE.TorusGeometry(0.020, 0.0042, 8, 14), [0.136, -0.124, -0.232], [Math.PI / 2, 0, 0]),
-      bakeGeo(new THREE.TorusGeometry(0.018, 0.0040, 8, 14), [-0.165, -0.055, 0.095], [0, Math.PI / 2, 0]),
-      bakeGeo(new THREE.TorusGeometry(0.018, 0.0040, 8, 14), [0.165, -0.055, 0.095], [0, Math.PI / 2, 0]),
-      bakeGeo(buildBeveledBlock(0.040, 0.014, 0.034, 0.005, 0.003), [0, -0.136, -0.209])
-    );
-
-    const twinTankHardwareMesh = new THREE.Mesh(mergeParts(hardwareParts), tankHardwareMat);
-    twinTankHardwareMesh.castShadow = true;
-    twinTankHardwareMesh.receiveShadow = true;
-    this.torsoPivot.add(twinTankHardwareMesh);
-
-    // 2d. Torso vulcanized rubber hardware: backplate pad, regulator/inflator/SPG hoses
-    const rFirstPos = tankPt(tankX + 0.014, firstStageDy + 0.010, valveDz - 0.004);
-    const lFirstPos = tankPt(-(tankX + 0.014), firstStageDy + 0.010, valveDz - 0.004);
-    const torsoRubberParts: THREE.BufferGeometry[] = [
-      // Recessed matte rubber spine pad inside backplate
-      bakeGeo(buildBeveledBlock(0.220, 0.016, 0.360, 0.020, 0.004), [0, 0.094, 0.010], [0.03, 0, 0]),
-      // Primary regulator LP hose sweeping clearly outward over right shoulder to raised mouth demand valve
-      bakeGeo(
-        new THREE.TubeGeometry(
-          new THREE.CatmullRomCurve3([
-            new THREE.Vector3(rFirstPos[0], rFirstPos[1], rFirstPos[2]),
-            new THREE.Vector3(0.150, 0.196, -0.392),
-            new THREE.Vector3(0.182, 0.140, -0.430),
-            new THREE.Vector3(0.142, 0.136, -0.525),
-            new THREE.Vector3(0.036, 0.146, -0.650),
-          ]),
-          22,
-          0.0105,
-          8,
-          false
-        )
-      ),
-      // Secondary / octopus LP hose curving clearly over left shoulder & tucked across chest
-      bakeGeo(
-        new THREE.TubeGeometry(
-          new THREE.CatmullRomCurve3([
-            new THREE.Vector3(lFirstPos[0], lFirstPos[1], lFirstPos[2]),
-            new THREE.Vector3(-0.160, 0.190, -0.390),
-            new THREE.Vector3(-0.198, 0.100, -0.384),
-            new THREE.Vector3(-0.162, -0.070, -0.312),
-            new THREE.Vector3(-0.065, -0.134, -0.205),
-            new THREE.Vector3(0.058, -0.128, -0.230),
-            new THREE.Vector3(0.076, -0.126, -0.268),
-          ]),
-          22,
-          0.0105,
-          8,
-          false
-        )
-      ),
-      bakeGeo(new THREE.CylinderGeometry(0.026, 0.026, 0.026, 12), [0.078, -0.128, -0.280]),
-      // Corrugated BCD wing inflator hose arching cleanly over left shoulder (readable scuba ribs)
-      bakeGeo(
-        buildCorrugatedHose(
-          [
-            new THREE.Vector3(-0.158, 0.112, -0.180),
-            new THREE.Vector3(-0.184, 0.144, -0.292),
-            new THREE.Vector3(-0.186, 0.066, -0.368),
-            new THREE.Vector3(-0.154, -0.092, -0.302),
-            new THREE.Vector3(-0.138, -0.126, -0.205),
-          ],
-          28,
-          0.0180,
-          8,
-          0.17,
-          14
-        )
-      ),
-      bakeGeo(new THREE.CylinderGeometry(0.014, 0.016, 0.054, 10), [-0.138, -0.128, -0.172], [Math.PI / 2, 0, 0]),
-      // LP quick-disconnect feed hose from left first stage over left shoulder to BCD inflator
-      bakeGeo(
-        new THREE.TubeGeometry(
-          new THREE.CatmullRomCurve3([
-            new THREE.Vector3(lFirstPos[0] + 0.008, lFirstPos[1] - 0.004, lFirstPos[2] - 0.004),
-            new THREE.Vector3(-0.150, 0.172, -0.384),
-            new THREE.Vector3(-0.178, 0.090, -0.366),
-            new THREE.Vector3(-0.150, -0.086, -0.298),
-            new THREE.Vector3(-0.138, -0.124, -0.198),
-          ]),
-          16,
-          0.0072,
-          6,
-          false
-        )
-      ),
-      // SPG high-pressure hose routed cleanly down left flank of wing to left hip D-ring
-      bakeGeo(
-        new THREE.TubeGeometry(
-          new THREE.CatmullRomCurve3([
-            new THREE.Vector3(lFirstPos[0], lFirstPos[1] - 0.008, lFirstPos[2] + 0.008),
-            new THREE.Vector3(-0.152, 0.168, -0.330),
-            new THREE.Vector3(-0.160, 0.122, -0.228),
-            new THREE.Vector3(-0.174, 0.040, -0.055),
-            new THREE.Vector3(-0.165, -0.042, 0.082),
-          ]),
-          16,
-          0.0070,
-          6,
-          false
-        )
-      ),
-    ];
-
-    const torsoRubberMesh = new THREE.Mesh(mergeParts(torsoRubberParts), rubberMat);
-    torsoRubberMesh.castShadow = true;
-    torsoRubberMesh.receiveShadow = true;
-    this.torsoPivot.add(torsoRubberMesh);
-
-    // Back-tank PSI LED bar mount sunk into the valley between the twin cylinders (narrowed to fit
-    // between the barrels so it no longer bridges their crowns into one block)
-    const psiPos = tankPt(0, 0.022, 0.020);
-    this.psiStripMount.position.set(psiPos[0], psiPos[1], psiPos[2]);
-    this.psiStripMount.rotation.x = tankPitch;
-    this.psiStripMount.scale.set(0.84, 1, 1);
+    // Twin cylinders (after the load-time edits): axes at x = +/-0.088, y ~0.24 (r ~0.087), valves at
+    // z -0.645, barrels down to TANK_BOTTOM_Z + dome. The LED bar sits in
+    // the valley where the two barrels meet, narrowed so it never bridges the crowns.
+    this.psiStripMount.position.set(0, 0.338 - TANK_DROP, TANK_MAP_Z(-0.30));
+    this.psiStripMount.scale.set(0.56, 1, 0.9);
     this.torsoPivot.add(this.psiStripMount);
 
-    // Personal rim light mount preserved cleanly above back/shoulders
-    this.rimLightMount.position.set(0.06, 0.56, 0.06);
+    // Personal rim light above the shoulders/neck of this model (shoulders z -0.5, head z ~-0.65)
+    this.rimLightMount.position.set(0.06, 0.60, -0.40);
     this.torsoPivot.add(this.rimLightMount);
 
     // =========================================================================
-    // 3. HEAD HARDWARE (Mask Skirt, 1973 Steel Rim/Buckles, Split Strap, Visor, Regulator, Backup Light)
+    // 3. HEAD MOUNTS: regulator exhaust (bubbles) & backup light on the left mask strap.
+    //    The model's head faces forward-down; its regulator second stage sits under the mask at
+    //    about (0, -0.10, -0.62) in body space -> head-local (0, -0.264, -0.166).
     // =========================================================================
-    const maskSkirtRings: LoftRing[] = [
-      { z: 0.028, rx: 0.095, ry: 0.050 },
-      { z: 0.004, rx: 0.092, ry: 0.046 },
-      { z: -0.016, rx: 0.085, ry: 0.040 },
-      { z: -0.024, rx: 0.076, ry: 0.035 },
-    ];
-    const headRubberGeo = mergeParts([
-      // Molded black rubber dive mask skirt extending slightly wider at temples so mask sides read cleanly
-      bakeGeo(buildLoftedTube(maskSkirtRings, 18, 0.6, 0.5), [0, 0.069, -0.184], [-0.12, 0, 0]),
-      // Nose pocket
-      bakeGeo(new THREE.SphereGeometry(0.020, 10, 8), [0, 0.042, -0.210], [-0.12, 0, 0], [0.95, 1.15, 1.25]),
-      // Regulator second-stage demand valve body in mouth
-      bakeGeo(new THREE.CylinderGeometry(0.033, 0.036, 0.042, 14), [0, -0.018, -0.200], [Math.PI / 2 - 0.12, 0, 0]),
-      // Regulator exhaust T-tees sweeping cleanly back along cheeks (subtle silhouette cue on profile)
-      bakeGeo(
-        new THREE.TubeGeometry(
-          new THREE.CatmullRomCurve3([
-            new THREE.Vector3(-0.072, -0.024, -0.174),
-            new THREE.Vector3(-0.036, -0.028, -0.198),
-            new THREE.Vector3(0.0, -0.028, -0.204),
-            new THREE.Vector3(0.036, -0.028, -0.198),
-            new THREE.Vector3(0.072, -0.024, -0.174),
-          ]),
-          14,
-          0.0115,
-          8,
-          false
-        )
-      ),
-      // Compact backup mask light housing clipped snugly to left temple strap
-      bakeGeo(new THREE.CylinderGeometry(0.0135, 0.0125, 0.082, 12), [-0.108, 0.094, -0.112], [Math.PI / 2, 0, 0]),
-    ]);
-    const headRubberMesh = new THREE.Mesh(headRubberGeo, rubberMat);
-    headRubberMesh.castShadow = true;
-    this.headPivot.add(headRubberMesh);
-
-    // Subtle 1973 oval stainless dive-mask perimeter frame & temple strap buckles (hint of mask sides!)
-    const maskBezelPts: THREE.Vector3[] = [];
-    const bezelSegs = 20;
-    for (let i = 0; i <= bezelSegs; i++) {
-      const ang = (i / bezelSegs) * Math.PI * 2;
-      maskBezelPts.push(new THREE.Vector3(Math.cos(ang) * 0.091, Math.sin(ang) * 0.044, 0));
-    }
-    const headHardwareGeo = mergeParts([
-      bakeGeo(
-        new THREE.TubeGeometry(new THREE.CatmullRomCurve3(maskBezelPts, true), 22, 0.0052, 6, true),
-        [0, 0.068, -0.196],
-        [-0.12, 0, 0]
-      ),
-      // Left & right temple strap pivot buckles tucked cleanly into the dive mask sides
-      bakeGeo(buildBeveledBlock(0.013, 0.022, 0.024, 0.004, 0.0025), [-0.095, 0.068, -0.158], [-0.12, 0.18, 0]),
-      bakeGeo(buildBeveledBlock(0.013, 0.022, 0.024, 0.004, 0.0025), [0.095, 0.068, -0.158], [-0.12, -0.18, 0]),
-    ]);
-    const headHardwareMesh = new THREE.Mesh(headHardwareGeo, tankHardwareMat);
-    headHardwareMesh.castShadow = true;
-    this.headPivot.add(headHardwareMesh);
-
-    // Contoured oval-split dark silicone dive mask strap (joined at temples, gracefully bowed
-    // above and below the occiput — reads unmistakably as a scuba mask strap, not beanie stripes)
-    const headStrapGeo = mergeParts([
-      // Upper bow of split strap hugging upper occiput tightly
-      bakeGeo(
-        buildWebbingStrap(
-          [
-            new THREE.Vector3(-0.096, 0.072, -0.154),
-            new THREE.Vector3(-0.099, 0.088, -0.078),
-            new THREE.Vector3(-0.072, 0.122, 0.003),
-            new THREE.Vector3(0.0, 0.136, 0.039),
-            new THREE.Vector3(0.072, 0.122, 0.003),
-            new THREE.Vector3(0.099, 0.088, -0.078),
-            new THREE.Vector3(0.096, 0.072, -0.154),
-          ],
-          0.0062,
-          0.0150,
-          24,
-          new THREE.Vector3(0, 1, 0)
-        )
-      ),
-      // Lower bow of split strap cupping lower occiput cleanly
-      bakeGeo(
-        buildWebbingStrap(
-          [
-            new THREE.Vector3(-0.096, 0.066, -0.154),
-            new THREE.Vector3(-0.100, 0.076, -0.078),
-            new THREE.Vector3(-0.071, 0.088, 0.002),
-            new THREE.Vector3(0.0, 0.092, 0.036),
-            new THREE.Vector3(0.071, 0.088, 0.002),
-            new THREE.Vector3(0.100, 0.076, -0.078),
-            new THREE.Vector3(0.096, 0.066, -0.154),
-          ],
-          0.0062,
-          0.0150,
-          24,
-          new THREE.Vector3(0, 1, 0)
-        )
-      ),
-    ]);
-    const headStrapMesh = new THREE.Mesh(headStrapGeo, maskStrapMat);
-    headStrapMesh.castShadow = true;
-    this.headPivot.add(headStrapMesh);
-
-    const maskGlassGeo = mergeParts([
-      bakeGeo(
-        new THREE.SphereGeometry(0.086, 16, 12, 0, Math.PI * 2, 0, Math.PI * 0.42),
-        [0, 0.070, -0.184],
-        [-Math.PI / 2 - 0.12, 0, 0],
-        [0.94, 0.54, 0.46]
-      ),
-    ]);
-    const maskGlassMesh = new THREE.Mesh(maskGlassGeo, maskGlassMat);
-    this.headPivot.add(maskGlassMesh);
-
-    const backupLensMesh = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.0115, 0.0115, 0.008, 12),
-      this.backupLensMaterial
-    );
-    backupLensMesh.rotation.x = Math.PI / 2;
-    backupLensMesh.position.set(-0.108, 0.094, -0.154);
-    this.headPivot.add(backupLensMesh);
-
-    this.backupLightMount.position.set(-0.108, 0.094, -0.166);
-    this.headPivot.add(this.backupLightMount);
-
-    this.mouthpieceEmitter.position.set(0, -0.032, -0.214);
+    this.mouthpieceEmitter.position.set(0, -0.262, -0.170);
     this.headPivot.add(this.mouthpieceEmitter);
 
+    this.backupLightMount.position.set(-0.088, -0.150, -0.215);
+    this.headPivot.add(this.backupLightMount);
+
     // =========================================================================
-    // 4. RIGHT HAND DIVE TORCH & GOODMAN HANDLE
+    // 4. RIGHT HAND DIVE TORCH (Goodman-style canister on the back of the open right hand)
+    //    Right hand (elbow-local): x -0.036..0.027, y -0.06..0.035, wrist z ~-0.22, fingertips -0.425.
     // =========================================================================
+    const torchGroup = new THREE.Group();
+    torchGroup.name = 'DiveTorch';
+    // Canister barrel (r 0.025 after scale) rests against the back of the hand (x ~0.027)
+    torchGroup.position.set(0.044, -0.004, -0.04);
+    torchGroup.scale.setScalar(0.8);
+    this.rightElbow.add(torchGroup);
+
     const torchLathePts = [
       new THREE.Vector2(0.001, -0.486),
       new THREE.Vector2(0.046, -0.486),
@@ -2413,47 +1236,30 @@ export class DiverRig {
       new THREE.Vector2(0.028, -0.252),
       new THREE.Vector2(0.001, -0.250),
     ];
-    const torchGeo = mergeParts([
-      bakeGeo(new THREE.LatheGeometry(torchLathePts, 16), [0, -0.01, 0], [Math.PI / 2, 0, 0]),
-      bakeGeo(
-        new THREE.TubeGeometry(
-          new THREE.CatmullRomCurve3([
-            new THREE.Vector3(-0.026, -0.010, -0.375),
-            new THREE.Vector3(-0.042, 0.026, -0.355),
-            new THREE.Vector3(0.0, 0.038, -0.338),
-            new THREE.Vector3(0.042, 0.026, -0.355),
-            new THREE.Vector3(0.026, -0.010, -0.375),
-          ]),
-          14,
-          0.0075,
-          6,
-          false
-        )
-      ),
-    ]);
+    const torchGeo = bakeGeo(new THREE.LatheGeometry(torchLathePts, 18), [0, 0, 0], [Math.PI / 2, 0, 0]);
     const torchBodyMesh = new THREE.Mesh(torchGeo, rubberMat);
-    torchBodyMesh.castShadow = true;
-    this.rightElbow.add(torchBodyMesh);
+    torchBodyMesh.castShadow = false;
+    torchGroup.add(torchBodyMesh);
 
-    const torchLensMesh = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.042, 0.042, 0.01, 16),
-      this.torchLensMaterial
-    );
+    const torchLensMesh = new THREE.Mesh(new THREE.CylinderGeometry(0.042, 0.042, 0.01, 18), this.torchLensMaterial);
     torchLensMesh.rotation.x = Math.PI / 2;
-    torchLensMesh.position.set(0, -0.01, -0.484);
-    this.rightElbow.add(torchLensMesh);
+    torchLensMesh.position.set(0, 0, -0.484);
+    torchGroup.add(torchLensMesh);
 
-    this.torchMount.position.set(0, -0.01, -0.498);
-    this.rightElbow.add(this.torchMount);
+    this.torchMount.position.set(0, 0, -0.498);
+    torchGroup.add(this.torchMount);
 
-    this.torchSpillAnchor.position.set(0.02, 0.03, -0.54);
-    this.rightElbow.add(this.torchSpillAnchor);
+    this.torchSpillAnchor.position.set(-0.02, 0.04, -0.54);
+    torchGroup.add(this.torchSpillAnchor);
 
     // =========================================================================
-    // 5. LEFT WRIST 1973 ANALOG CONSOLE (smooth beveled boot, straps & buckles)
+    // 5. LEFT WRIST ANALOG CONSOLE (rubber boot + straps strapped on the dorsal forearm just behind
+    //    the wrist; the model's own strap computer is collapsed above so there is only one device)
+    //    Forearm near the wrist (elbow-local): x -0.013..0.035, y -0.019..0.039 at z ~-0.165.
     // =========================================================================
     this.wristConsoleGroup.name = 'WristConsole';
-    this.wristConsoleGroup.position.set(0.0, 0.050, -0.175);
+    this.wristConsoleGroup.position.set(0.011, 0.050, -0.168);
+    this.wristConsoleGroup.scale.setScalar(0.66);
     this.leftElbow.add(this.wristConsoleGroup);
 
     const consoleHousingGeo = mergeParts([
@@ -2462,29 +1268,23 @@ export class DiverRig {
       bakeGeo(buildBeveledBlock(0.142, 0.014, 0.012, 0.004, 0.003, 3, 6), [0, 0.011, 0.066]),
       bakeGeo(buildBeveledBlock(0.012, 0.014, 0.142, 0.004, 0.003, 3, 6), [-0.066, 0.011, 0]),
       bakeGeo(buildBeveledBlock(0.012, 0.014, 0.142, 0.004, 0.003, 3, 6), [0.066, 0.011, 0]),
-      bakeGeo(new THREE.TorusGeometry(0.050, 0.0105, 12, 24), [0, -0.051, -0.043], undefined, [1.04, 0.90, 0.88]),
-      bakeGeo(new THREE.TorusGeometry(0.052, 0.0105, 12, 24), [0, -0.051, 0.043], undefined, [1.06, 0.94, 0.88]),
+      bakeGeo(new THREE.TorusGeometry(0.050, 0.0105, 12, 24), [0, -0.060, -0.043], undefined, [1.04, 0.98, 0.88]),
+      bakeGeo(new THREE.TorusGeometry(0.052, 0.0105, 12, 24), [0, -0.060, 0.043], undefined, [1.06, 1.0, 0.88]),
       bakeGeo(buildBeveledBlock(0.118, 0.020, 0.022, 0.005, 0.003, 3, 6), [0, -0.016, -0.043]),
       bakeGeo(buildBeveledBlock(0.122, 0.020, 0.022, 0.005, 0.003, 3, 6), [0, -0.016, 0.043]),
-      bakeGeo(buildBeveledBlock(0.016, 0.036, 0.022, 0.004, 0.003, 2, 6), [0.056, -0.042, -0.043]),
-      bakeGeo(buildBeveledBlock(0.016, 0.036, 0.022, 0.004, 0.003, 2, 6), [0.058, -0.042, 0.043]),
     ]);
     const consoleHousingMesh = new THREE.Mesh(consoleHousingGeo, rubberMat);
-    consoleHousingMesh.castShadow = true;
-    consoleHousingMesh.receiveShadow = true;
     this.wristConsoleGroup.add(consoleHousingMesh);
 
     const wristBucklesGeo = mergeParts([
       bakeGeo(buildBeveledBlock(0.014, 0.026, 0.024, 0.004, 0.003, 3, 6), [0.062, -0.028, -0.043]),
       bakeGeo(buildBeveledBlock(0.014, 0.026, 0.024, 0.004, 0.003, 3, 6), [0.064, -0.028, 0.043]),
-      bakeGeo(buildBeveledBlock(0.014, 0.026, 0.024, 0.004, 0.003, 3, 6), [-0.062, -0.028, -0.043]),
-      bakeGeo(buildBeveledBlock(0.014, 0.026, 0.024, 0.004, 0.003, 3, 6), [-0.064, -0.028, 0.043]),
       bakeGeo(new THREE.CylinderGeometry(0.0065, 0.0065, 0.011, 14), [0.071, 0.001, -0.010], [0, 0, Math.PI / 2]),
     ]);
     const wristBucklesMesh = new THREE.Mesh(wristBucklesGeo, steelMat);
     this.wristConsoleGroup.add(wristBucklesMesh);
 
-    // 1:1 planar display face pointing along +Y (top = -Z toward glove, bottom = +Z toward elbow)
+    // 1:1 planar display face pointing along +Y (top = -Z toward the hand, bottom = +Z toward elbow)
     const displayGeo = new THREE.PlaneGeometry(0.122, 0.122);
     displayGeo.rotateX(-Math.PI / 2);
     this.wristDisplayMesh = new THREE.Mesh(displayGeo, this.wristDisplayMaterial);
@@ -2494,34 +1294,21 @@ export class DiverRig {
     this.consoleSpillAnchor.position.set(0, 0.068, -0.04);
     this.wristConsoleGroup.add(this.consoleSpillAnchor);
 
-    // Preserve exact WristZoom camera & look targets (?wrist=1 framing)
+    // WristZoom camera & look targets (console-group space, so they scale with the console)
     this.wristCameraAnchor.position.set(-0.115, 0.388, 0.182);
     this.wristConsoleGroup.add(this.wristCameraAnchor);
     this.wristLookAnchor.position.set(0.012, -0.024, -0.020);
     this.wristConsoleGroup.add(this.wristLookAnchor);
 
     // =========================================================================
-    // 6. LONG TAPERED FLEXING SPLIT JET-FINS (mounted on left & right ankles)
+    // 6. FIN TIP TRACKERS (model fins run from the ankles to z ~1.28, blade tips at y ~0.13)
     // =========================================================================
-    const splitFinGeo = buildSplitJetFinGeometry();
-
-    const leftFinMesh = new THREE.Mesh(splitFinGeo, leftFinMat);
-    leftFinMesh.name = 'LeftSplitJetFin';
-    leftFinMesh.castShadow = true;
-    leftFinMesh.receiveShadow = true;
-    this.leftAnkle.add(leftFinMesh);
-
-    this.leftFinTipNode.position.set(0, 0, 0.72);
+    this.leftFinTipNode.position.set(0, 0.11, 0.46);
     this.leftAnkle.add(this.leftFinTipNode);
-
-    const rightFinMesh = new THREE.Mesh(splitFinGeo, rightFinMat);
-    rightFinMesh.name = 'RightSplitJetFin';
-    rightFinMesh.castShadow = true;
-    rightFinMesh.receiveShadow = true;
-    this.rightAnkle.add(rightFinMesh);
-
-    this.rightFinTipNode.position.set(0, 0, 0.72);
+    this.rightFinTipNode.position.set(0, 0.11, 0.46);
     this.rightAnkle.add(this.rightFinTipNode);
+
+    this.root.updateMatrixWorld(true);
   }
 
   public updateWorldTrackers(): void {
@@ -2548,16 +1335,17 @@ export class DiverRig {
     return this.sharedLightUniforms.uTorchSpillStrength.value;
   }
 
+  /**
+   * Fin blade flex drove the old procedural fin shader only. The sculpted model's fins are rigid
+   * skinned blades carried by the ankle joints, so this is intentionally a no-op.
+   */
   public setFinFlex(
-    leftBend: number,
-    rightBend: number,
-    leftTwist = 0,
-    rightTwist = 0
+    _leftBend: number,
+    _rightBend: number,
+    _leftTwist = 0,
+    _rightTwist = 0
   ): void {
-    this.leftFinUniforms.uFinBend.value = leftBend;
-    this.rightFinUniforms.uFinBend.value = rightBend;
-    this.leftFinUniforms.uFinTwist.value = leftTwist;
-    this.rightFinUniforms.uFinTwist.value = rightTwist;
+    // no-op
   }
 
   public getWristCameraTargets(

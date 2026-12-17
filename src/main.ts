@@ -31,7 +31,7 @@ const SANDBOX_CONFIG: LevelConfig = {
   wristDisplayStyle: 'analog1973',
 };
 
-function bootstrap(): void {
+async function bootstrap(): Promise<void> {
   const canvas = document.getElementById('app-canvas') as HTMLCanvasElement | null;
   const startOverlay = document.getElementById('start-overlay') as HTMLDivElement | null;
   if (!canvas) {
@@ -42,6 +42,9 @@ function bootstrap(): void {
   const params = new URLSearchParams(window.location.search);
   const forceWrist = params.get('wrist') === '1';
   const forceLookDown = params.get('look') === 'down';
+
+  // Start fetching/parsing the rigged diver GLB immediately; the render loop starts once it resolves
+  const rigPromise = DiverRig.load();
 
   // --- Renderer ---
   const renderer = new THREE.WebGLRenderer({
@@ -71,65 +74,10 @@ function bootstrap(): void {
   scene.add(shaft.group);
   const collider = new CaveCollider(shaft.shaftMesh);
 
-  // --- Diver Rig, Physics Controller, Animator, Diegetic Gear, Abyss Lighting & Audio ---
-  const diverRig = new DiverRig();
-  scene.add(diverRig.root);
-
+  // --- Physics Controller, Camera & Audio (independent of the diver model) ---
   const controller = new DiveController(-SANDBOX_CONFIG.startDepthMeters);
   const tpCamera = new ThirdPersonCamera(camera, canvas);
-  const animator = new DiverAnimator(diverRig);
-  const gearDisplay = new DiegeticGearDisplay(diverRig, scene);
-  const abyssRig = new AbyssSceneRig(scene, diverRig);
   const audio = new ProceduralDiveAudio();
-
-  // Bind torch controls & wall collision clink audio
-  controller.setTorchCallbacks(
-    () => {
-      abyssRig.cycleTorchMode();
-      if (window.__btl) window.__btl.torchMode = abyssRig.torchMode;
-    },
-    () => {
-      abyssRig.toggleBackupLight();
-      if (window.__btl) window.__btl.torchMode = abyssRig.torchMode;
-    }
-  );
-  collider.setOnWallContact((impactIntensity) => {
-    audio.triggerTankClink(impactIntensity);
-  });
-
-  // Apply URL param overrides (?wrist=1 and ?look=down)
-  if (forceWrist) {
-    controller.setForceWristZoom(true);
-  }
-  if (forceLookDown) {
-    tpCamera.setForcedPitchDeg(-52);
-  }
-
-  // Initial pose settlement so frame 0 renders cleanly (including URL-param screenshots)
-  const wristCamPos = new THREE.Vector3();
-  const wristLookAt = new THREE.Vector3();
-  const camRayTarget = new THREE.Vector3();
-  diverRig.root.position.copy(controller.position);
-  animator.snapToPose(tpCamera.yaw, tpCamera.pitch, forceWrist);
-  diverRig.getWristCameraTargets(wristCamPos, wristLookAt);
-  tpCamera.snapToState(
-    controller.position,
-    collider,
-    forceWrist,
-    wristCamPos,
-    wristLookAt
-  );
-  // Second pass aligns the right-hand torch directly onto the settled camera's forward ray
-  const initialRayRange = tpCamera.voidDread > 0.5 ? 13.0 : 18.0;
-  tpCamera.getCameraRayTarget(camRayTarget, initialRayRange);
-  animator.snapToPose(tpCamera.yaw, tpCamera.pitch, forceWrist, camRayTarget);
-  abyssRig.update(
-    0,
-    camera,
-    gearDisplay.activeLedColor,
-    gearDisplay.activeLedPulse,
-    tpCamera.getWristBlend()
-  );
 
   // --- Click-to-start overlay (requests pointer lock + unlocks Web Audio) ---
   let started = false;
@@ -190,6 +138,64 @@ function bootstrap(): void {
       }
     }
   });
+
+  // --- Sculpted rigged diver model: awaited before the first frame renders (no broken state) ---
+  const diverRig = await rigPromise;
+  scene.add(diverRig.root);
+
+  // --- Animator, Diegetic Gear & Abyss Lighting (bound to the loaded diver rig) ---
+  const animator = new DiverAnimator(diverRig);
+  const gearDisplay = new DiegeticGearDisplay(diverRig, scene);
+  const abyssRig = new AbyssSceneRig(scene, diverRig);
+
+  // Bind torch controls & wall collision clink audio
+  controller.setTorchCallbacks(
+    () => {
+      abyssRig.cycleTorchMode();
+      if (window.__btl) window.__btl.torchMode = abyssRig.torchMode;
+    },
+    () => {
+      abyssRig.toggleBackupLight();
+      if (window.__btl) window.__btl.torchMode = abyssRig.torchMode;
+    }
+  );
+  collider.setOnWallContact((impactIntensity) => {
+    audio.triggerTankClink(impactIntensity);
+  });
+
+  // Apply URL param overrides (?wrist=1 and ?look=down)
+  if (forceWrist) {
+    controller.setForceWristZoom(true);
+  }
+  if (forceLookDown) {
+    tpCamera.setForcedPitchDeg(-52);
+  }
+
+  // Initial pose settlement so frame 0 renders cleanly (including URL-param screenshots)
+  const wristCamPos = new THREE.Vector3();
+  const wristLookAt = new THREE.Vector3();
+  const camRayTarget = new THREE.Vector3();
+  diverRig.root.position.copy(controller.position);
+  animator.snapToPose(tpCamera.yaw, tpCamera.pitch, forceWrist);
+  diverRig.getWristCameraTargets(wristCamPos, wristLookAt);
+  tpCamera.snapToState(
+    controller.position,
+    collider,
+    forceWrist,
+    wristCamPos,
+    wristLookAt
+  );
+  // Second pass aligns the right-hand torch directly onto the settled camera's forward ray
+  const initialRayRange = tpCamera.voidDread > 0.5 ? 13.0 : 18.0;
+  tpCamera.getCameraRayTarget(camRayTarget, initialRayRange);
+  animator.snapToPose(tpCamera.yaw, tpCamera.pitch, forceWrist, camRayTarget);
+  abyssRig.update(
+    0,
+    camera,
+    gearDisplay.activeLedColor,
+    gearDisplay.activeLedPulse,
+    tpCamera.getWristBlend()
+  );
 
   // --- Resize Handling ---
   const handleResize = (): void => {
@@ -335,4 +341,6 @@ function bootstrap(): void {
   requestAnimationFrame(tick);
 }
 
-bootstrap();
+bootstrap().catch((err: unknown) => {
+  console.error('BELOW THE LINE failed to start', err);
+});

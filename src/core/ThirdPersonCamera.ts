@@ -16,15 +16,15 @@ const VOID_PITCH_THRESHOLD = -25 * DEG2RAD;
 // the diver in the left third of the frame and leaves the right two thirds for the cave ahead.
 // The legs run back toward the lens and are cropped by the bottom edge, as in an on-foot OTS shot.
 // Pivot: forward of the root along the flat heading, and up from the body axis (upper back).
-const PIVOT_FORWARD = 0.3;
-const PIVOT_UP = 0.18;
+const PIVOT_FORWARD = 0.42;
+const PIVOT_UP = 0.24;
 // Arm offsets from the pivot in the camera's yaw/pitch basis.
 const EXPLORE_OFFSET_X = 0.64;
-const EXPLORE_OFFSET_Y = 0.56;
-const EXPLORE_DIST = 1.8;
+const EXPLORE_OFFSET_Y = 0.62;
+const EXPLORE_DIST = 1.7;
 const EXPLORE_FOV = 58;
 // Extra downward pitch of the view ray relative to the aim direction (degrees).
-const EXPLORE_LOOK_DOWN_DEG = 17;
+const EXPLORE_LOOK_DOWN_DEG = 19;
 // Distance along the view ray used to build the look target.
 const LOOK_AHEAD = 8.0;
 
