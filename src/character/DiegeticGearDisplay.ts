@@ -183,13 +183,13 @@ const BUBBLE_FRAG = /* glsl */ `
 export class DiegeticGearDisplay {
   // 1. Back-tank PSI LED bar (1 InstancedMesh = 1 draw call)
   private readonly ledMesh: THREE.InstancedMesh;
-  public readonly activeLedColor = new THREE.Color(0x22e6b0);
+  public readonly activeLedColor = new THREE.Color(0x189674);
   public activeLedPulse = 1.0;
 
-  private readonly colorCyan = new THREE.Color(0x28f2b8);
-  private readonly colorAmber = new THREE.Color(0xf59d1a);
-  private readonly colorRed = new THREE.Color(0xff2020);
-  private readonly colorOff = new THREE.Color(0x0c1010);
+  private readonly colorCyan = new THREE.Color(0x189674);
+  private readonly colorAmber = new THREE.Color(0xc87e16);
+  private readonly colorRed = new THREE.Color(0xdc1e1e);
+  private readonly colorOff = new THREE.Color(0x090e0d);
   private readonly tempLedColor = new THREE.Color();
 
   // 2. 1973 Analog Wrist Console (512x512 CanvasTexture redrawn at ~10 Hz)
@@ -257,17 +257,17 @@ export class DiegeticGearDisplay {
   private elapsed = 0;
 
   constructor(rig: DiverRig, scene: THREE.Scene) {
-    // --- Build Back-Tank PSI LED Bar (10 segments inside 1 InstancedMesh) ---
-    const segGeo = new THREE.BoxGeometry(0.050, 0.017, 0.022);
+    // --- Build Back-Tank PSI LED Bar (10 slim segments inside 1 InstancedMesh) ---
+    const segGeo = new THREE.BoxGeometry(0.0076, 0.0026, 0.0062);
     const segMat = new THREE.MeshBasicMaterial({
       color: 0xffffff,
-      toneMapped: false,
+      toneMapped: true,
     });
     this.ledMesh = new THREE.InstancedMesh(segGeo, segMat, LED_SEGMENTS);
     this.ledMesh.name = 'BackTankPsiLedBar';
     this.ledMesh.frustumCulled = false;
 
-    const spacing = 0.031;
+    const spacing = 0.0126;
     const startZ = ((LED_SEGMENTS - 1) * spacing) * 0.5;
     for (let i = 0; i < LED_SEGMENTS; i++) {
       // Bottom segment (i=0) is toward rear (+Z), top segment (i=9) toward head (-Z)
