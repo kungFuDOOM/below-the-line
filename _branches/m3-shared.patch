@@ -1,0 +1,745 @@
+diff --git a/src/audio/ProceduralDiveAudio.ts b/src/audio/ProceduralDiveAudio.ts
+index c44807c..df93605 100644
+--- a/src/audio/ProceduralDiveAudio.ts
++++ b/src/audio/ProceduralDiveAudio.ts
+@@ -32,6 +32,7 @@ export class ProceduralDiveAudio {
+   // Deco-violation wrist computer piezo beep
+   private decoBeepGain: GainNode | null = null;
+   private decoBeepPhase = 0;
++  private ceilingTrappedBubbles = false;
+ 
+   public unlock(): void {
+     if (this.unlocked && this.ctx) {
+@@ -298,12 +299,13 @@ export class ProceduralDiveAudio {
+       this.wheezeGain.gain.setTargetAtTime(targetWheeze, now, 0.045);
+     }
+ 
+-    // 4. Exhale bubble roar (350-700 Hz bandpass + 4 LFOs)
++    // 4. Exhale bubble roar (350-700 Hz bandpass + 4 LFOs; shifts to 1100 Hz under rock ceiling domes)
+     if (this.exhaleGain && this.exhaleFilter) {
+       const targetExhale =
+         psi > 0 && phys.alive ? breath.exhaleIntensity * (0.24 + panic * 0.28) : 0;
+       this.exhaleGain.gain.setTargetAtTime(targetExhale, now, 0.055);
+-      this.exhaleFilter.frequency.setTargetAtTime(480 + panic * 150, now, 0.12);
++      const targetFreq = this.ceilingTrappedBubbles ? 1100 : 480 + panic * 150;
++      this.exhaleFilter.frequency.setTargetAtTime(targetFreq, now, 0.12);
+     }
+ 
+     // 5. Void-dread sub-bass swells smoothly 0 -> 0.45
+@@ -356,6 +358,40 @@ export class ProceduralDiveAudio {
+     }
+   }
+ 
++  public setCeilingTrappedBubbles(trapped: boolean): void {
++    this.ceilingTrappedBubbles = trapped;
++  }
++
++  /**
++   * Soft low-frequency underwater pressure/thunder rumble for Cloud Cut (zero musical stings).
++   */
++  public triggerCloudCutRumble(): void {
++    if (!this.unlocked || !this.ctx || !this.compressor || this.ctx.state !== 'running') {
++      return;
++    }
++    const ctx = this.ctx;
++    const now = ctx.currentTime;
++    const buf = this.createPinkNoiseBuffer(ctx, 2.8);
++    const src = ctx.createBufferSource();
++    src.buffer = buf;
++
++    const lp = ctx.createBiquadFilter();
++    lp.type = 'lowpass';
++    lp.frequency.setValueAtTime(68, now);
++    lp.Q.value = 1.2;
++
++    const env = ctx.createGain();
++    env.gain.setValueAtTime(0.0001, now);
++    env.gain.linearRampToValueAtTime(0.32, now + 0.55);
++    env.gain.exponentialRampToValueAtTime(0.0008, now + 2.65);
++
++    src.connect(lp);
++    lp.connect(env);
++    env.connect(this.compressor);
++    src.start(now);
++    src.stop(now + 2.75);
++  }
++
+   /**
+    * Metallic FM ping (1180 Hz + 2940 Hz, 0.18s decay) on cave BVH wall contact.
+    */
+diff --git a/src/character/DiverAnimator.ts b/src/character/DiverAnimator.ts
+index 44267f9..82e6e9b 100644
+--- a/src/character/DiverAnimator.ts
++++ b/src/character/DiverAnimator.ts
+@@ -39,6 +39,7 @@ export class DiverAnimator {
+   private prevFrogCycle = 0;
+   private prevFlutterL = 0;
+   private prevFlutterR = 0;
++  private bonkTimer = 0;
+ 
+   // Body & upper-torso aim slerp quaternions
+   public readonly bodyQuat = new THREE.Quaternion();
+@@ -69,6 +70,10 @@ export class DiverAnimator {
+     this.rig = rig;
+   }
+ 
++  public triggerBonkRecoil(): void {
++    this.bonkTimer = 0.65;
++  }
++
+   public snapToPose(
+     cameraYaw: number,
+     cameraPitch: number,
+@@ -107,6 +112,9 @@ export class DiverAnimator {
+     aimTargetWorld?: THREE.Vector3
+   ): void {
+     this.elapsed += dt;
++    if (this.bonkTimer > 0) {
++      this.bonkTimer = Math.max(0, this.bonkTimer - dt);
++    }
+ 
+     const phys = controller.physiology;
+     const isLimp = controller.physiologySim.isLimp;
+@@ -317,12 +325,12 @@ export class DiverAnimator {
+     );
+     const activeHeadYaw = THREE.MathUtils.lerp(aimYaw * 0.55, 0.2, this.wristWeight);
+     const headPitch = THREE.MathUtils.lerp(
+-      activeHeadPitch + spasmX * 0.65 + hpnsHeadX,
++      activeHeadPitch + spasmX * 0.65 + hpnsHeadX - Math.sin(Math.min(1, this.bonkTimer / 0.65) * Math.PI) * 0.52,
+       -0.25,
+       this.limpWeight
+     );
+     const headYaw = THREE.MathUtils.lerp(
+-      activeHeadYaw + spasmY * 0.65 + hpnsHeadY,
++      activeHeadYaw + spasmY * 0.65 + hpnsHeadY + Math.sin(this.bonkTimer * 26.0) * (this.bonkTimer / 0.65) * 0.24,
+       0.14,
+       this.limpWeight
+     );
+diff --git a/src/character/DiverRig.ts b/src/character/DiverRig.ts
+index 0c61689..5cddb26 100644
+--- a/src/character/DiverRig.ts
++++ b/src/character/DiverRig.ts
+@@ -1,6 +1,7 @@
+ import * as THREE from 'three';
+ import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
+ import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
++import { clone as cloneSkeleton } from 'three/examples/jsm/utils/SkeletonUtils.js';
+ import diverModelUrl from '../assets/models/cave_diver.glb?url';
+ import { getSharedDiverTextures } from './DiverTextures';
+ 
+@@ -535,13 +536,35 @@ const HEAD_RAISE_Y = 0.018;
+ const HEAD_SCALE = 1.07;
+ 
+ export class DiverRig {
++  private static templatePromise: Promise<THREE.Group> | null = null;
++
++  /**
++   * Loads and caches the raw cave_diver.glb scene once so player & AI buddies share parsed geometry/textures.
++   */
++  public static loadRawTemplate(): Promise<THREE.Group> {
++    if (!DiverRig.templatePromise) {
++      DiverRig.templatePromise = new GLTFLoader()
++        .loadAsync(diverModelUrl)
++        .then((gltf) => gltf.scene);
++    }
++    return DiverRig.templatePromise;
++  }
++
+   /**
+    * Loads the sculpted, rigged cave-diver GLB (CC-BY-4.0 "Scuba Diver" by turelljc, adapted) and
+    * builds the rig around its own skeleton. Resolve this before the first rendered frame.
+    */
+   public static async load(): Promise<DiverRig> {
+-    const gltf = await new GLTFLoader().loadAsync(diverModelUrl);
+-    return new DiverRig(gltf.scene);
++    const template = await DiverRig.loadRawTemplate();
++    const cloned = cloneSkeleton(template);
++    // Clone materials on the player rig so player shader/tint customization never mutates the shared template
++    cloned.traverse((obj) => {
++      const mesh = obj as THREE.Mesh;
++      if (mesh.isMesh && mesh.material && !Array.isArray(mesh.material)) {
++        mesh.material = mesh.material.clone();
++      }
++    });
++    return new DiverRig(cloned);
+   }
+ 
+   public readonly root = new THREE.Group();
+diff --git a/src/core/ThirdPersonCamera.ts b/src/core/ThirdPersonCamera.ts
+index 0922b80..7d4138a 100644
+--- a/src/core/ThirdPersonCamera.ts
++++ b/src/core/ThirdPersonCamera.ts
+@@ -43,6 +43,12 @@ const VOID_LOOK_DOWN = -4.9;
+ const TIGHT_OFFSET_X = 0.36;
+ const TIGHT_OFFSET_Y = 0.2;
+ 
++// Wide cathedral cinematic framing (e.g. Level 1 Sapphire Beam descent)
++const WIDE_OFFSET_X = 1.65;
++const WIDE_OFFSET_Y = 1.35;
++const WIDE_DIST = 7.2;
++const WIDE_FOV = 66;
++
+ const WRIST_FOV = 48;
+ const CAMERA_SPHERE_RADIUS = 0.25;
+ const WALL_MARGIN = 0.08;
+@@ -69,6 +75,10 @@ export class ThirdPersonCamera {
+   private currentRight = EXPLORE_OFFSET_X;
+   private currentFov = EXPLORE_FOV;
+   private wristBlend = 0;
++  private targetWideCinematic = 0;
++  private wideCinematic = 0;
++  private shakeIntensity = 0;
++  private shakeTime = 0;
+ 
+   // Periodic downward raycast for VoidDread (every 0.25s)
+   private voidCheckAccum = 0.25;
+@@ -125,6 +135,21 @@ export class ThirdPersonCamera {
+     this.pitch = this.forcePitch;
+   }
+ 
++  public clearForcedPitch(): void {
++    this.forcePitch = null;
++  }
++
++  public setWideCinematic(weight: number, snap = false): void {
++    this.targetWideCinematic = THREE.MathUtils.clamp(weight, 0, 1);
++    if (snap) {
++      this.wideCinematic = this.targetWideCinematic;
++    }
++  }
++
++  public addShake(amount: number): void {
++    this.shakeIntensity = Math.min(0.45, Math.max(this.shakeIntensity, amount));
++  }
++
+   public isPointerLocked(): boolean {
+     return this.pointerLocked;
+   }
+@@ -200,8 +225,13 @@ export class ThirdPersonCamera {
+ 
+     this.voidDread = wantVoid ? 1 : 0;
+     this.wristBlend = wristZoomActive ? 1 : 0;
+-    this.currentHeight = THREE.MathUtils.lerp(EXPLORE_OFFSET_Y, VOID_OFFSET_Y, this.voidDread);
+-    this.currentRight = THREE.MathUtils.lerp(EXPLORE_OFFSET_X, VOID_OFFSET_X, this.voidDread);
++    this.wideCinematic = this.targetWideCinematic;
++    const baseH = THREE.MathUtils.lerp(EXPLORE_OFFSET_Y, WIDE_OFFSET_Y, this.wideCinematic);
++    const baseR = THREE.MathUtils.lerp(EXPLORE_OFFSET_X, WIDE_OFFSET_X, this.wideCinematic);
++    const baseD = THREE.MathUtils.lerp(EXPLORE_DIST, WIDE_DIST, this.wideCinematic);
++    const baseExploreFov = THREE.MathUtils.lerp(EXPLORE_FOV, WIDE_FOV, this.wideCinematic);
++    this.currentHeight = THREE.MathUtils.lerp(baseH, VOID_OFFSET_Y, this.voidDread);
++    this.currentRight = THREE.MathUtils.lerp(baseR, VOID_OFFSET_X, this.voidDread);
+ 
+     // Pre-compute exact unobstructed shoulder-to-ideal arm length so frame 0 lands on exact SPEC offset
+     this.euler.set(this.pitch, this.yaw, 0, 'YXZ');
+@@ -209,7 +239,7 @@ export class ThirdPersonCamera {
+     this.aimDir.set(0, 0, -1).applyQuaternion(this.orbitQuat).normalize();
+     this.camRight.set(1, 0, 0).applyQuaternion(this.orbitQuat).normalize();
+ 
+-    const desiredDist = THREE.MathUtils.lerp(EXPLORE_DIST, VOID_DIST, this.voidDread);
++    const desiredDist = THREE.MathUtils.lerp(baseD, VOID_DIST, this.voidDread);
+     this.computePivot(diverPos);
+     this.idealPos
+       .copy(this.pivotPos)
+@@ -218,7 +248,7 @@ export class ThirdPersonCamera {
+       .addScaledVector(this.aimDir, -desiredDist);
+     this.currentDist = this.idealPos.distanceTo(this.shoulderPos);
+ 
+-    const baseFov = THREE.MathUtils.lerp(EXPLORE_FOV, VOID_FOV, this.voidDread);
++    const baseFov = THREE.MathUtils.lerp(baseExploreFov, VOID_FOV, this.voidDread);
+     this.currentFov = THREE.MathUtils.lerp(baseFov, WRIST_FOV, this.wristBlend);
+     this.camera.fov = this.currentFov;
+     this.camera.updateProjectionMatrix();
+@@ -261,6 +291,18 @@ export class ThirdPersonCamera {
+     if (this.wristBlend < 0.001) this.wristBlend = 0;
+     if (this.wristBlend > 0.999) this.wristBlend = 1;
+ 
++    const wideTarget = wristZoomActive ? 0 : this.targetWideCinematic;
++    const wideAlpha = 1 - Math.exp(-2.2 * dt);
++    this.wideCinematic += (wideTarget - this.wideCinematic) * wideAlpha;
++    if (this.wideCinematic < 0.001) this.wideCinematic = 0;
++    if (this.wideCinematic > 0.999) this.wideCinematic = 1;
++
++    if (this.shakeIntensity > 0.0005) {
++      this.shakeTime += dt;
++      this.shakeIntensity *= Math.exp(-6.5 * dt);
++      if (this.shakeIntensity < 0.0005) this.shakeIntensity = 0;
++    }
++
+     // 2. Compute camera orbit basis
+     this.euler.set(this.pitch, this.yaw, 0, 'YXZ');
+     this.orbitQuat.setFromEuler(this.euler);
+@@ -268,11 +310,14 @@ export class ThirdPersonCamera {
+     this.camRight.set(1, 0, 0).applyQuaternion(this.orbitQuat).normalize();
+     this.camUp.crossVectors(this.camRight, this.aimDir).normalize();
+ 
+-    // 3. Target third-person spring-arm dimensions (Explore <-> VoidDread), measured from the
++    // 3. Target third-person spring-arm dimensions (Explore / Wide <-> VoidDread), measured from the
+     // upper-back pivot. Explore: (0.64 right, 0.56 up, 1.8 back); VoidDread: (0.92, 1.1, 5.2)
+-    const desiredDist = THREE.MathUtils.lerp(EXPLORE_DIST, VOID_DIST, this.voidDread);
+-    const desiredHeight = THREE.MathUtils.lerp(EXPLORE_OFFSET_Y, VOID_OFFSET_Y, this.voidDread);
+-    const desiredRight = THREE.MathUtils.lerp(EXPLORE_OFFSET_X, VOID_OFFSET_X, this.voidDread);
++    const baseDist = THREE.MathUtils.lerp(EXPLORE_DIST, WIDE_DIST, this.wideCinematic);
++    const baseHeight = THREE.MathUtils.lerp(EXPLORE_OFFSET_Y, WIDE_OFFSET_Y, this.wideCinematic);
++    const baseRight = THREE.MathUtils.lerp(EXPLORE_OFFSET_X, WIDE_OFFSET_X, this.wideCinematic);
++    const desiredDist = THREE.MathUtils.lerp(baseDist, VOID_DIST, this.voidDread);
++    const desiredHeight = THREE.MathUtils.lerp(baseHeight, VOID_OFFSET_Y, this.voidDread);
++    const desiredRight = THREE.MathUtils.lerp(baseRight, VOID_OFFSET_X, this.voidDread);
+ 
+     // Upper-back pivot + shoulder origin for BVH sphere-cast
+     this.computePivot(diverPos);
+@@ -344,9 +389,16 @@ export class ThirdPersonCamera {
+     //   ahead fills the right of the frame. It never aims down at the diver's back.
+     // - VoidDread: blends toward a point 4m ahead and 4.9m below the diver so the small suspended
+     //   diver floats in the upper frame while the torch blade plunges into pure black.
+-    const lookDownTan = Math.tan(EXPLORE_LOOK_DOWN_DEG * DEG2RAD);
++    const lookDownTan = Math.tan(EXPLORE_LOOK_DOWN_DEG * (1 - this.wideCinematic * 0.65) * DEG2RAD);
+     this.lookDir.copy(this.aimDir).addScaledVector(this.camUp, -lookDownTan).normalize();
+     this.idealLookAt.copy(this.resolvedPos).addScaledVector(this.lookDir, LOOK_AHEAD);
++    if (this.wideCinematic > 0.001) {
++      this.voidLookAt
++        .copy(diverPos)
++        .addScaledVector(this.aimDir, 4.5)
++        .addScaledVector(this.worldUp, -1.6);
++      this.idealLookAt.lerp(this.voidLookAt, this.wideCinematic * 0.72);
++    }
+     if (this.voidDread > 0) {
+       this.voidLookAt
+         .copy(diverPos)
+@@ -408,7 +460,8 @@ export class ThirdPersonCamera {
+     }
+ 
+     // 7. Smooth FOV transition
+-    const baseFov = THREE.MathUtils.lerp(EXPLORE_FOV, VOID_FOV, this.voidDread);
++    const baseExploreFov = THREE.MathUtils.lerp(EXPLORE_FOV, WIDE_FOV, this.wideCinematic);
++    const baseFov = THREE.MathUtils.lerp(baseExploreFov, VOID_FOV, this.voidDread);
+     const targetFov = THREE.MathUtils.lerp(baseFov, WRIST_FOV, this.wristBlend);
+     const fovAlpha = 1 - Math.exp(-5.5 * dt);
+     const nextFov = this.currentFov + (targetFov - this.currentFov) * fovAlpha;
+@@ -430,6 +483,12 @@ export class ThirdPersonCamera {
+     }
+ 
+     this.camera.position.copy(this.currentPos);
++    if (this.shakeIntensity > 0.0005) {
++      const sx = Math.sin(this.shakeTime * 47.0) * this.shakeIntensity;
++      const sy = Math.cos(this.shakeTime * 59.0) * this.shakeIntensity;
++      this.camera.position.addScaledVector(this.camRight, sx);
++      this.camera.position.addScaledVector(this.camUp, sy);
++    }
+     this.camera.lookAt(this.currentLookAt);
+   }
+ }
+diff --git a/src/main.ts b/src/main.ts
+index bccf2e0..9e20d77 100644
+--- a/src/main.ts
++++ b/src/main.ts
+@@ -7,6 +7,7 @@ import type {
+   TorchMode,
+ } from './types';
+ import { buildSandboxShaft } from './levels/SandboxShaft';
++import { Level1TheShaft } from './levels/Level1_TheShaft';
+ import { CaveCollider } from './core/CaveCollider';
+ import { DiveController } from './core/DiveController';
+ import { ThirdPersonCamera } from './core/ThirdPersonCamera';
+@@ -50,8 +51,10 @@ async function bootstrap(): Promise<void> {
+     throw new Error('Missing #app-canvas element');
+   }
+ 
+-  // URL params for headless screenshot inspection (?wrist=1, ?look=down)
++  // URL params for level routing (?level=1 -> The Shaft) & headless inspection (?wrist=1, ?look=down)
+   const params = new URLSearchParams(window.location.search);
++  const levelParam = params.get('level');
++  const isLevel1 = levelParam === '1';
+   const forceWrist = params.get('wrist') === '1';
+   const forceLookDown = params.get('look') === 'down';
+ 
+@@ -83,13 +86,26 @@ async function bootstrap(): Promise<void> {
+     180
+   );
+ 
+-  // --- World Geometry & Multi-Mesh BVH Collider (limestone shaft + sediment silt terrace) ---
+-  const shaft = buildSandboxShaft();
+-  scene.add(shaft.group);
+-  const collider = new CaveCollider(shaft.colliderMeshes);
++  // --- World Geometry & Multi-Mesh BVH Collider ---
++  const level1 = isLevel1 ? await Level1TheShaft.create() : null;
++  const sandboxShaft = level1 ? null : buildSandboxShaft();
++  if (level1) {
++    scene.add(level1.group);
++  } else if (sandboxShaft) {
++    scene.add(sandboxShaft.group);
++  }
++  const collider = new CaveCollider(
++    level1 ? level1.colliderMeshes : sandboxShaft!.colliderMeshes
++  );
+ 
+   // --- Physics Controller, Camera & Audio ---
+-  const controller = new DiveController(-SANDBOX_CONFIG.startDepthMeters);
++  const controller = level1
++    ? new DiveController(
++        level1.startPosition.y,
++        level1.startPosition.x,
++        level1.startPosition.z
++      )
++    : new DiveController(-SANDBOX_CONFIG.startDepthMeters);
+   const tpCamera = new ThirdPersonCamera(camera, canvas);
+   const audio = new ProceduralDiveAudio();
+ 
+@@ -164,14 +180,14 @@ async function bootstrap(): Promise<void> {
+   const postProcess = new PostProcessPipeline(renderer, scene, camera);
+ 
+   // Pre-allocated list of non-cave meshes hidden during the cave depth pre-pass
+-  // (keeps soft-particle depth pre-pass to 2 draw calls: shaftMesh + siltFloorMesh -> total < 30 draw calls)
++  // (keeps soft-particle depth pre-pass to 2 draw calls: rock + siltFloor)
+   const depthPrePassHideList: THREE.Object3D[] = [
+     diverRig.root,
+     siltSystem.mesh,
+     gearDisplay.bubbleMesh,
+     abyssRig.torchConeMesh,
+     abyssRig.marineSnowMesh,
+-    shaft.surfaceMesh,
++    ...(level1 ? level1.depthPrePassHideList : [sandboxShaft!.surfaceMesh]),
+   ];
+ 
+   // Bind torch controls, wall collision clink audio & silt-floor scrape puffs
+@@ -185,8 +201,9 @@ async function bootstrap(): Promise<void> {
+       if (window.__btl) window.__btl.torchMode = abyssRig.torchMode;
+     }
+   );
+-  collider.setOnWallContact((impactIntensity) => {
++  collider.setOnWallContact((impactIntensity, point) => {
+     audio.triggerTankClink(impactIntensity);
++    level1?.onWallContact(impactIntensity, point);
+   });
+   collider.setOnSiltContact((impactIntensity, point) => {
+     siltSystem.spawnScrapePuff(point, impactIntensity, controller.bodyForward);
+@@ -290,18 +307,25 @@ async function bootstrap(): Promise<void> {
+       siltSystem.spawnAtDiver(controller.position, abyssRig.activeTorchDir, count);
+     },
+     teleportToSiltFloor(): void {
+-      controller.teleportTo(
+-        shaft.siltTeleportPos.x,
+-        shaft.siltTeleportPos.y,
+-        shaft.siltTeleportPos.z
+-      );
+-      tpCamera.yaw = shaft.siltTeleportYaw;
+-      tpCamera.pitch = shaft.siltTeleportPitch;
+-      controller.bodyForward.set(
+-        -Math.sin(shaft.siltTeleportYaw),
+-        0,
+-        -Math.cos(shaft.siltTeleportYaw)
+-      );
++      if (sandboxShaft) {
++        controller.teleportTo(
++          sandboxShaft.siltTeleportPos.x,
++          sandboxShaft.siltTeleportPos.y,
++          sandboxShaft.siltTeleportPos.z
++        );
++        tpCamera.yaw = sandboxShaft.siltTeleportYaw;
++        tpCamera.pitch = sandboxShaft.siltTeleportPitch;
++        controller.bodyForward.set(
++          -Math.sin(sandboxShaft.siltTeleportYaw),
++          0,
++          -Math.cos(sandboxShaft.siltTeleportYaw)
++        );
++      } else {
++        controller.teleportTo(0.0, -34.2, 2.5);
++        tpCamera.yaw = 0.0;
++        tpCamera.pitch = -0.18;
++        controller.bodyForward.set(0, 0, -1);
++      }
+       snapRigAndCamera(controller.wristZoomHeld);
+     },
+     setTorchMode(mode: TorchMode): void {
+@@ -335,6 +359,28 @@ async function bootstrap(): Promise<void> {
+       return gearDisplay.bubbleMesh.count;
+     },
+   };
++  if (level1) {
++    level1.bindSystems({
++      controller,
++      tpCamera,
++      diverRig,
++      animator,
++      abyssRig,
++      siltSystem,
++      audio,
++      collider,
++      snapRigAndCamera,
++      setPaused: (p) => debugApi.setPaused?.(p),
++      dismissStartOverlay: () => {
++        started = true;
++        if (startOverlay) {
++          startOverlay.style.display = 'none';
++          startOverlay.classList.add('hidden');
++        }
++      },
++    });
++    debugApi.m3 = level1.createDebugApi();
++  }
+   window.__btlDebug = debugApi;
+ 
+   // --- Fixed 60 Hz Physics Accumulator Loop + Render Interpolation ---
+@@ -426,7 +472,10 @@ async function bootstrap(): Promise<void> {
+       );
+     }
+ 
+-    // 7. Update abyss lighting, volumetric beam cone & torch-lit marine snow
++    // 7. Update level-specific choreography (Level 1: Sunbeam, Cloud Cut, Buddies, False Mirrors)
++    level1?.update(frameDt, elapsedSec, camera, debugPaused);
++
++    // 8. Update abyss lighting, volumetric beam cone & torch-lit marine snow
+     abyssRig.update(
+       elapsedSec,
+       camera,
+diff --git a/src/rendering/AbyssSceneRig.ts b/src/rendering/AbyssSceneRig.ts
+index a2b0f3b..6385384 100644
+--- a/src/rendering/AbyssSceneRig.ts
++++ b/src/rendering/AbyssSceneRig.ts
+@@ -249,6 +249,11 @@ export class AbyssSceneRig {
+   private baseSnowIntensity = 1.65;
+   private baseTorchSpill = 1.0;
+   private baseSiltIntensity = 1.0;
++  private baseLensEmissive = 3.5;
++
++  // Optional level-driven primary lantern modulation (1970s flicker / broken lantern after dome bonk)
++  private externalTorchMultiplier = 1.0;
++  private primaryLanternBroken = false;
+ 
+   // Reusable scratch objects
+   private readonly lightWorldPos = new THREE.Vector3();
+@@ -400,6 +405,7 @@ export class AbyssSceneRig {
+         this.baseSnowIntensity = 1.95;
+         this.baseTorchSpill = 1.0;
+         this.baseSiltIntensity = 1.0;
++        this.baseLensEmissive = 3.5;
+         this.activeTorchCosAngle = Math.cos(BEAM_ANGLE);
+ 
+         this.torchLight.intensity = this.baseTorchIntensity;
+@@ -407,6 +413,7 @@ export class AbyssSceneRig {
+         this.torchLight.angle = BEAM_ANGLE;
+         this.torchLight.penumbra = 0.78;
+         this.backupLight.intensity = 0;
++        this.backupLight.visible = false;
+ 
+         this.torchConeUniforms.uIntensity.value = this.baseConeIntensity;
+         this.torchConeMesh.visible = true;
+@@ -427,6 +434,7 @@ export class AbyssSceneRig {
+         this.baseSnowIntensity = 0.60;
+         this.baseTorchSpill = 0.32;
+         this.baseSiltIntensity = 0.42;
++        this.baseLensEmissive = 1.25;
+         this.activeTorchCosAngle = Math.cos(lowAngle);
+ 
+         this.torchLight.intensity = this.baseTorchIntensity;
+@@ -434,6 +442,7 @@ export class AbyssSceneRig {
+         this.torchLight.angle = lowAngle;
+         this.torchLight.penumbra = 0.90;
+         this.backupLight.intensity = 0;
++        this.backupLight.visible = false;
+ 
+         this.torchConeUniforms.uIntensity.value = this.baseConeIntensity;
+         this.torchConeMesh.visible = true;
+@@ -454,10 +463,12 @@ export class AbyssSceneRig {
+         this.baseSnowIntensity = 0;
+         this.baseTorchSpill = 0;
+         this.baseSiltIntensity = 0.0;
++        this.baseLensEmissive = 0.0;
+         this.activeTorchCosAngle = Math.cos(BEAM_ANGLE);
+ 
+         this.torchLight.intensity = 0;
+         this.backupLight.intensity = 0;
++        this.backupLight.visible = false;
+ 
+         this.torchConeUniforms.uIntensity.value = 0;
+         this.torchConeMesh.visible = false;
+@@ -473,11 +484,16 @@ export class AbyssSceneRig {
+         this.baseConeIntensity = 0;
+         this.baseSnowIntensity = 0.55;
+         this.baseTorchSpill = 0.16;
+-        this.baseSiltIntensity = 0.14;
+-        this.activeTorchCosAngle = Math.cos(0.52);
++        this.baseSiltIntensity = 0.34;
++        this.baseLensEmissive = 0.0;
++        this.activeTorchCosAngle = Math.cos(0.56);
+ 
+         this.torchLight.intensity = 0;
+-        this.backupLight.intensity = 38;
++        this.backupLight.intensity = 78;
++        this.backupLight.distance = 20;
++        this.backupLight.angle = 0.56;
++        this.backupLight.decay = 1.85;
++        this.backupLight.visible = true;
+ 
+         this.torchConeUniforms.uIntensity.value = 0;
+         this.torchConeMesh.visible = false;
+@@ -493,7 +509,34 @@ export class AbyssSceneRig {
+     }
+   }
+ 
++  public setExternalTorchMultiplier(mult: number): void {
++    this.externalTorchMultiplier = Math.max(0, mult);
++  }
++
++  public setPrimaryLanternBroken(broken: boolean): void {
++    this.primaryLanternBroken = broken;
++    if (broken && this.torchMode !== 'backup') {
++      this.setTorchMode('off');
++    }
++  }
++
++  public isPrimaryLanternBroken(): boolean {
++    return this.primaryLanternBroken;
++  }
++
++  public setTorchColor(lightHex: number, coneNearHex: number, coneFarHex: number): void {
++    this.torchLight.color.setHex(lightHex);
++    this.torchConeUniforms.uColorNear.value.setHex(coneNearHex);
++    this.torchConeUniforms.uColorFar.value.setHex(coneFarHex);
++  }
++
+   public cycleTorchMode(): void {
++    if (this.primaryLanternBroken) {
++      if (this.torchMode !== 'backup') {
++        this.setTorchMode('off');
++      }
++      return;
++    }
+     if (this.torchMode === 'high') {
+       this.setTorchMode('low');
+     } else if (this.torchMode === 'low') {
+@@ -505,7 +548,7 @@ export class AbyssSceneRig {
+ 
+   public toggleBackupLight(): void {
+     if (this.torchMode === 'backup') {
+-      this.setTorchMode(this.lastPrimaryMode);
++      this.setTorchMode(this.primaryLanternBroken ? 'off' : this.lastPrimaryMode);
+     } else {
+       this.setTorchMode('backup');
+     }
+@@ -527,14 +570,22 @@ export class AbyssSceneRig {
+ 
+     // During WristZoom, dim (not black out) the surrounding torch & snow while boosting wrist console spill
+     const surroundDim = THREE.MathUtils.lerp(1.0, 0.44, wristBlend);
+-    this.torchLight.intensity = this.baseTorchIntensity * surroundDim;
+-    this.torchConeUniforms.uIntensity.value = this.baseConeIntensity * surroundDim;
++    const primaryMult =
++      this.torchMode === 'backup'
++        ? 1.0
++        : this.primaryLanternBroken
++          ? 0.0
++          : this.externalTorchMultiplier;
++    this.torchLight.intensity = this.baseTorchIntensity * surroundDim * primaryMult;
++    this.torchConeUniforms.uIntensity.value = this.baseConeIntensity * surroundDim * primaryMult;
+     this.torchConeUniforms.uTime.value = elapsedSec;
+-    this.snowUniforms.uTorchIntensity.value = this.baseSnowIntensity * THREE.MathUtils.lerp(1.0, 0.65, wristBlend);
++    this.rig.torchLensMaterial.emissiveIntensity = this.baseLensEmissive * primaryMult;
++    this.snowUniforms.uTorchIntensity.value =
++      this.baseSnowIntensity * THREE.MathUtils.lerp(1.0, 0.65, wristBlend) * primaryMult;
+ 
+     // Update analytical diver local spill uniforms (right-arm torch spill + left-forearm wrist phosphor)
+     const consoleSpill = THREE.MathUtils.lerp(0.28, 0.88, wristBlend);
+-    this.rig.setLocalSpillStrengths(this.baseTorchSpill * surroundDim, consoleSpill);
++    this.rig.setLocalSpillStrengths(this.baseTorchSpill * surroundDim * primaryMult, consoleSpill);
+ 
+     // Sync marine snow shader uniforms with camera and active light cone
+     this.snowUniforms.uTime.value = elapsedSec;
+@@ -556,6 +607,6 @@ export class AbyssSceneRig {
+ 
+     this.activeTorchPos.copy(this.lightWorldPos);
+     this.activeTorchDir.copy(this.lightWorldDir);
+-    this.activeSiltTorchIntensity = this.baseSiltIntensity * surroundDim;
++    this.activeSiltTorchIntensity = this.baseSiltIntensity * surroundDim * primaryMult;
+   }
+ }
+diff --git a/src/rendering/SiltSystem.ts b/src/rendering/SiltSystem.ts
+index 22f99c8..0b4f4df 100644
+--- a/src/rendering/SiltSystem.ts
++++ b/src/rendering/SiltSystem.ts
+@@ -512,6 +512,54 @@ export class SiltSystem {
+     this.mesh.count = 0;
+   }
+ 
++  /**
++   * Spawns billowing silt plumes from external sources such as panicking AI teammates.
++   */
++  public spawnWorldBillows(
++    origin: THREE.Vector3,
++    direction: THREE.Vector3,
++    count: number,
++    intensity = 1.15,
++    preAgeSec = 0,
++    spreadRadius = 2.4
++  ): void {
++    const clamped = Math.max(1, Math.min(80, Math.round(count)));
++    this.forwardScratch.copy(direction);
++    if (this.forwardScratch.lengthSq() < 1e-5) {
++      this.forwardScratch.set(0, 0, -1);
++    } else {
++      this.forwardScratch.normalize();
++    }
++
++    for (let k = 0; k < clamped; k++) {
++      const slot = this.allocateSlot();
++      const s3 = slot * 3;
++      const angle = this.rand() * Math.PI * 2;
++      const radius = 0.25 + this.rand() * spreadRadius;
++      const vert = (this.rand() - 0.35) * 2.2;
++      const fwd = (this.rand() - 0.2) * spreadRadius * 0.9;
++
++      this.active[slot] = 1;
++      this.age[slot] = preAgeSec > 0 ? preAgeSec * (0.55 + this.rand() * 0.7) : 0.0;
++      this.lifetime[slot] = 135.0 + this.rand() * 55.0;
++
++      this.pos[s3] = origin.x + Math.cos(angle) * radius + this.forwardScratch.x * fwd;
++      this.pos[s3 + 1] = origin.y + vert;
++      this.pos[s3 + 2] = origin.z + Math.sin(angle) * radius + this.forwardScratch.z * fwd;
++
++      this.vel[s3] = (Math.cos(angle) * 0.28 + this.forwardScratch.x * 0.22) * intensity;
++      this.vel[s3 + 1] = (0.14 + this.rand() * 0.24) * intensity;
++      this.vel[s3 + 2] = (Math.sin(angle) * 0.28 + this.forwardScratch.z * 0.22) * intensity;
++
++      this.seedX[slot] = this.rand();
++      this.seedY[slot] = this.rand();
++      this.densityWeight[slot] = (0.78 + this.rand() * 0.45) * Math.min(1.25, intensity);
++      this.rotAngle[slot] = this.rand() * Math.PI * 2;
++      this.rotSpeed[slot] = (this.rand() - 0.5) * 0.18;
++      this.scaleMult[slot] = 0.85 + this.rand() * 0.42;
++    }
++  }
++
+   private spawnBillowsAt(
+     origin: THREE.Vector3,
+     count: number,
+diff --git a/src/types.ts b/src/types.ts
+index 54f7ac0..7a36e4f 100644
+--- a/src/types.ts
++++ b/src/types.ts
+@@ -93,6 +93,22 @@ export interface BtlDebugState {
+   alive: boolean;
+ }
+ 
++export type M3BeatName = 'sunbeam' | 'dropoff' | 'mirror' | 'cloudcut' | 'debrief';
++
++export interface M3DebugApi {
++  jump(beat: M3BeatName): void;
++  triggerCloudCut(): void;
++  triggerMirrorBonk(): void;
++  getState(): {
++    beat: string;
++    sunIntensity: number;
++    cloudCutTriggered: boolean;
++    primaryLanternBroken: boolean;
++    outcome: 'active' | 'survived' | 'dead';
++    buddies: { name: string; mode: string; visible: boolean }[];
++  };
++}
++
+ export interface BtlDebugApi {
+   setPsi(psi: number): void;
+   setPhysiology(overrides: PhysiologyOverrides, durationSec?: number): void;
+@@ -106,4 +122,5 @@ export interface BtlDebugApi {
+   isRedStrobeOn?(): boolean;
+   isWristDecoLedOn?(): boolean;
+   getBubbleCount?(): number;
++  m3?: M3DebugApi;
+ }

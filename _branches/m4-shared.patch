@@ -1,0 +1,1433 @@
+diff --git a/src/character/DiegeticGearDisplay.ts b/src/character/DiegeticGearDisplay.ts
+index 8c2440a..bd1c4c5 100644
+--- a/src/character/DiegeticGearDisplay.ts
++++ b/src/character/DiegeticGearDisplay.ts
+@@ -202,6 +202,8 @@ export class DiegeticGearDisplay {
+   public readonly wristTexture: THREE.CanvasTexture;
+   private wristRedrawAccum = WRIST_REDRAW_INTERVAL;
+   private maxDepthFtRecorded = 0;
++  private displayStyle: 'analog1973' | 'lcd' = 'analog1973';
++  private activeGasLabel = 'AIR';
+ 
+   // 3. Exhaust Bubble Stream (InstancedMesh, 256 cap, 1 draw call, back-to-front sorted)
+   public readonly bubbleMesh: THREE.InstancedMesh;
+@@ -351,6 +353,20 @@ export class DiegeticGearDisplay {
+     scene.add(this.bubbleMesh);
+   }
+ 
++  public setFogDensity(density: number): void {
++    this.bubbleUniforms.uFogDensity.value = density;
++  }
++
++  public setDisplayStyle(style: 'analog1973' | 'lcd', gasLabel = 'TRIMIX'): void {
++    this.displayStyle = style;
++    this.activeGasLabel = gasLabel;
++    this.wristRedrawAccum = WRIST_REDRAW_INTERVAL;
++  }
++
++  public setGasLabel(gasLabel: string): void {
++    this.activeGasLabel = gasLabel;
++  }
++
+   public update(
+     dt: number,
+     rig: DiverRig,
+@@ -374,23 +390,37 @@ export class DiegeticGearDisplay {
+     // 2. Update Physical Wrist Deco-Violation Warning LED (zero extra scene lights)
+     this.updateWristDecoLed(rig, physiologySim.isDecoViolation);
+ 
+-    // 3. Redraw 1973 Analog Wrist Console at ~10 Hz (DEPTH, PSI, BPM, DECO/NDL, narcosis compass drift)
++    // 3. Redraw Wrist Console at ~10 Hz (analog1973 for L1/Sandbox, backlit LCD for L2/L3)
+     this.wristRedrawAccum += dt;
+     if (this.wristRedrawAccum >= WRIST_REDRAW_INTERVAL) {
+       this.wristRedrawAccum = 0;
+-      this.drawAnalogWristConsole(
+-        depthFt,
+-        psi,
+-        maxPsi,
+-        headingRad,
+-        phys.heartRateBpm,
+-        phys.decoCeilingFt,
+-        phys.decoRemainingSec,
+-        physiologySim.ndlSec,
+-        physiologySim.isDecoViolation,
+-        phys.narcosis,
+-        phys.co2Load
+-      );
++      if (this.displayStyle === 'lcd') {
++        this.drawLcdWristComputer(
++          depthFt,
++          psi,
++          maxPsi,
++          phys.heartRateBpm,
++          phys.decoCeilingFt,
++          phys.decoRemainingSec,
++          physiologySim.ndlSec,
++          physiologySim.isDecoViolation,
++          phys.co2Load
++        );
++      } else {
++        this.drawAnalogWristConsole(
++          depthFt,
++          psi,
++          maxPsi,
++          headingRad,
++          phys.heartRateBpm,
++          phys.decoCeilingFt,
++          phys.decoRemainingSec,
++          physiologySim.ndlSec,
++          physiologySim.isDecoViolation,
++          phys.narcosis,
++          phys.co2Load
++        );
++      }
+     }
+ 
+     // 4. Update & Spawn Exhale-Synced Glass/Air Bubbles (scaled by heartRateBpm & panic)
+@@ -1215,4 +1245,123 @@ export class DiegeticGearDisplay {
+     ctx.textBaseline = 'middle';
+     ctx.fillText(`${String(headingDeg).padStart(3, '0')}°`, cx, cy + 18);
+   }
++
++  /**
++   * Backlit amber/green technical LCD dive computer for Levels 2 & 3 (SPEC §6):
++   * DEPTH FT, GAS MIX, PSI, DECO CEILING, TIME TO CLEAR, BPM / CO2.
++   */
++  private drawLcdWristComputer(
++    depthFt: number,
++    psi: number,
++    maxPsi: number,
++    heartRateBpm: number,
++    decoCeilingFt: number,
++    decoRemainingSec: number,
++    ndlSec: number,
++    isDecoViolation: boolean,
++    co2Load: number
++  ): void {
++    const ctx = this.wristCtx;
++    const w = 512;
++    const h = 512;
++
++    ctx.fillStyle = '#0c110e';
++    ctx.fillRect(0, 0, w, h);
++
++    // Rugged bezel
++    ctx.strokeStyle = '#2b342f';
++    ctx.lineWidth = 14;
++    ctx.strokeRect(12, 12, w - 24, h - 24);
++
++    // Backlit dark-olive OLED/LCD panel
++    ctx.fillStyle = isDecoViolation ? '#1a0c0a' : '#0f1c14';
++    ctx.fillRect(34, 38, w - 68, h - 76);
++    ctx.strokeStyle = isDecoViolation ? '#b53428' : '#3a6648';
++    ctx.lineWidth = 3;
++    ctx.strokeRect(34, 38, w - 68, h - 76);
++
++    // Header bar
++    ctx.fillStyle = '#75b584';
++    ctx.font = 'bold 18px monospace';
++    ctx.textAlign = 'left';
++    ctx.textBaseline = 'top';
++    ctx.fillText('TECH-OC // JIUDAN', 52, 54);
++    ctx.textAlign = 'right';
++    ctx.fillStyle = '#e8b34a';
++    ctx.fillText(`GAS: ${this.activeGasLabel}`, w - 52, 54);
++
++    // Divider
++    ctx.strokeStyle = '#294533';
++    ctx.lineWidth = 2;
++    ctx.beginPath();
++    ctx.moveTo(46, 86);
++    ctx.lineTo(w - 46, 86);
++    ctx.stroke();
++
++    // Primary Depth & PSI
++    ctx.textAlign = 'left';
++    ctx.fillStyle = '#7ca888';
++    ctx.font = 'bold 16px monospace';
++    ctx.fillText('DEPTH (FT)', 54, 102);
++    ctx.fillStyle = '#c8f5d2';
++    ctx.font = 'bold 72px monospace';
++    ctx.fillText(String(Math.round(depthFt)).padStart(3, '0'), 52, 124);
++
++    ctx.textAlign = 'right';
++    ctx.fillStyle = '#7ca888';
++    ctx.font = 'bold 16px monospace';
++    ctx.fillText('TANK PSI', w - 54, 102);
++    const lowPsi = psi <= 500;
++    ctx.fillStyle = lowPsi ? '#ff4a3a' : psi <= maxPsi * 0.35 ? '#f0a838' : '#d8f5bc';
++    ctx.font = 'bold 64px monospace';
++    ctx.fillText(String(Math.round(psi)), w - 52, 128);
++
++    // Divider 2
++    ctx.beginPath();
++    ctx.moveTo(46, 224);
++    ctx.lineTo(w - 46, 224);
++    ctx.stroke();
++
++    // Deco Ceiling & Time to Clear
++    ctx.textAlign = 'left';
++    ctx.fillStyle = isDecoViolation ? '#ff5447' : '#d6a442';
++    ctx.font = 'bold 16px monospace';
++    ctx.fillText(isDecoViolation ? 'CEILING VIOLATION' : 'DECO CEILING', 54, 242);
++    ctx.font = 'bold 46px monospace';
++    ctx.fillText(decoCeilingFt > 0.5 ? `${Math.round(decoCeilingFt)} FT` : '0 FT', 54, 268);
++
++    ctx.textAlign = 'right';
++    ctx.fillStyle = '#7ca888';
++    ctx.font = 'bold 16px monospace';
++    ctx.fillText(decoCeilingFt > 0.5 ? 'TIME TO CLEAR' : 'NDL', w - 54, 242);
++    const secVal = decoCeilingFt > 0.5 ? decoRemainingSec : ndlSec;
++    const mins = Math.floor(secVal / 60);
++    const secs = Math.floor(secVal % 60);
++    ctx.fillStyle = isDecoViolation ? '#ff5447' : '#e8c468';
++    ctx.font = 'bold 46px monospace';
++    ctx.fillText(`${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`, w - 54, 268);
++
++    // Divider 3
++    ctx.beginPath();
++    ctx.moveTo(46, 344);
++    ctx.lineTo(w - 46, 344);
++    ctx.stroke();
++
++    // Bottom biometric strip: BPM + CO2 load
++    ctx.textAlign = 'left';
++    ctx.fillStyle = '#7ca888';
++    ctx.font = 'bold 16px monospace';
++    ctx.fillText(`BPM ${Math.round(heartRateBpm)}`, 54, 366);
++    ctx.textAlign = 'right';
++    ctx.fillStyle = co2Load > 0.5 ? '#ff5a47' : '#d6a442';
++    ctx.fillText(`CO2 ${Math.round(co2Load * 100)}%`, w - 54, 366);
++
++    // CO2 bar
++    ctx.fillStyle = '#182b20';
++    ctx.fillRect(54, 404, w - 108, 26);
++    ctx.fillStyle = co2Load > 0.55 ? '#ff4438' : co2Load > 0.25 ? '#e6a02c' : '#4ec47d';
++    ctx.fillRect(54, 404, Math.round((w - 108) * THREE.MathUtils.clamp(co2Load, 0, 1)), 26);
++
++    this.wristTexture.needsUpdate = true;
++  }
+ }
+diff --git a/src/character/DiverAnimator.ts b/src/character/DiverAnimator.ts
+index 44267f9..d602113 100644
+--- a/src/character/DiverAnimator.ts
++++ b/src/character/DiverAnimator.ts
+@@ -15,6 +15,20 @@ const LEG_HANG = 0.34;
+ // looks ahead, so the masked face lifts toward the line of travel without the hood touching the valves.
+ const HEAD_REST_LIFT = 0.55;
+ 
++export type LeftArmIkMode = 'normal' | 'ropeGrip' | 'wallSearch';
++export type RightArmIkMode = 'normal' | 'towBuddy';
++
++export interface ArmIkOverrides {
++  leftMode: LeftArmIkMode;
++  leftTargetWorld: THREE.Vector3;
++  leftUpHintWorld: THREE.Vector3;
++  rightMode: RightArmIkMode;
++  rightTargetWorld: THREE.Vector3;
++}
++
++const UPPER_ARM_LEN = 0.28;
++const FOREARM_PALM_LEN = 0.33;
++
+ export class DiverAnimator {
+   private readonly rig: DiverRig;
+ 
+@@ -31,6 +45,17 @@ export class DiverAnimator {
+   private wristWeight = 0;
+   private moveWeight = 0;
+   private limpWeight = 0;
++  private leftIkWeight = 0;
++  private rightIkWeight = 0;
++
++  // Optional Level 2 IK overrides (left hand rope grip / wall search, right hand buddy tow)
++  public readonly armIk: ArmIkOverrides = {
++    leftMode: 'normal',
++    leftTargetWorld: new THREE.Vector3(),
++    leftUpHintWorld: new THREE.Vector3(0, 1, 0),
++    rightMode: 'normal',
++    rightTargetWorld: new THREE.Vector3(),
++  };
+ 
+   // Cycle phases & edge-crossing trackers
+   private elapsed = 0;
+@@ -65,6 +90,29 @@ export class DiverAnimator {
+   private readonly wristDeflectQuat = new THREE.Quaternion();
+   private readonly limpQuat = new THREE.Quaternion();
+ 
++  // Analytical 2-bone arm IK scratch buffers (zero per-frame allocations)
++  private readonly invTorsoMat = new THREE.Matrix4();
++  private readonly ikTargetLocal = new THREE.Vector3();
++  private readonly ikShoulderLocal = new THREE.Vector3();
++  private readonly ikToTarget = new THREE.Vector3();
++  private readonly ikDirU = new THREE.Vector3();
++  private readonly ikPole = new THREE.Vector3();
++  private readonly ikBendAxis = new THREE.Vector3();
++  private readonly ikUpperDir = new THREE.Vector3();
++  private readonly ikForeDir = new THREE.Vector3();
++  private readonly ikUpHintLocal = new THREE.Vector3();
++  private readonly ikBasisX = new THREE.Vector3();
++  private readonly ikBasisY = new THREE.Vector3();
++  private readonly ikBasisZ = new THREE.Vector3();
++  private readonly ikBasisMat = new THREE.Matrix4();
++  private readonly ikShoulderQuat = new THREE.Quaternion();
++  private readonly ikForeQuat = new THREE.Quaternion();
++  private readonly ikElbowQuat = new THREE.Quaternion();
++  private readonly ikInvShoulderQuat = new THREE.Quaternion();
++  private readonly leftShoulderBaseQuat = new THREE.Quaternion();
++  private readonly leftElbowBaseQuat = new THREE.Quaternion();
++  private readonly rightElbowBaseQuat = new THREE.Quaternion();
++
+   constructor(rig: DiverRig) {
+     this.rig = rig;
+   }
+@@ -80,6 +128,8 @@ export class DiverAnimator {
+     this.panicWeight = 0;
+     this.moveWeight = 0;
+     this.limpWeight = 0;
++    this.leftIkWeight = this.armIk.leftMode !== 'normal' && !wristZoomActive ? 1 : 0;
++    this.rightIkWeight = this.armIk.rightMode !== 'normal' && !wristZoomActive ? 1 : 0;
+     this.kickEvents.leftPanicStroke = false;
+     this.kickEvents.rightPanicStroke = false;
+     this.kickEvents.frogPowerStroke = false;
+@@ -120,18 +170,23 @@ export class DiverAnimator {
+     const targetWrist = !isLimp && controller.wristZoomHeld ? 1 : 0;
+     const targetMove = !isLimp && controller.isMoving ? 1 : 0;
+     const targetLimp = isLimp ? 1 : 0;
++    const targetLeftIk = !isLimp && !controller.wristZoomHeld && this.armIk.leftMode !== 'normal' ? 1 : 0;
++    const targetRightIk = !isLimp && !controller.wristZoomHeld && this.armIk.rightMode !== 'normal' ? 1 : 0;
+ 
+     const frogAlpha = 1 - Math.exp(-5.5 * dt);
+     const panicAlpha = 1 - Math.exp(-8.0 * dt);
+     const wristAlpha = 1 - Math.exp(-8.5 * dt);
+     const moveAlpha = 1 - Math.exp(-3.5 * dt);
+     const limpAlpha = 1 - Math.exp(-2.2 * dt);
++    const ikAlpha = 1 - Math.exp(-10.0 * dt);
+ 
+     this.frogWeight += (targetFrog - this.frogWeight) * frogAlpha;
+     this.panicWeight += (targetPanic - this.panicWeight) * panicAlpha;
+     this.wristWeight += (targetWrist - this.wristWeight) * wristAlpha;
+     this.moveWeight += (targetMove - this.moveWeight) * moveAlpha;
+     this.limpWeight += (targetLimp - this.limpWeight) * limpAlpha;
++    this.leftIkWeight += (targetLeftIk - this.leftIkWeight) * ikAlpha;
++    this.rightIkWeight += (targetRightIk - this.rightIkWeight) * ikAlpha;
+ 
+     // Advance kick oscillators & emit stroke-crossing events for SiltSystem fin-tip raycasts
+     // Controlled Frog-Kick: ~0.75 Hz deliberate sweep + glide
+@@ -403,6 +458,19 @@ export class DiverAnimator {
+     this.rightArmAimQuat.slerp(this.elbowBaseQuat, aimSlerp);
+     this.rig.rightShoulder.quaternion.copy(this.rightArmAimQuat);
+ 
++    // Optional Level 2 Right-Arm 2-Bone IK (One-Handed Buddy Tow gripping Tao's harness)
++    if (this.rightIkWeight > 0.002 && this.armIk.rightMode === 'towBuddy') {
++      this.rightElbowBaseQuat.copy(this.rig.rightElbow.quaternion);
++      this.solveTwoBoneArmIk(
++        this.rig.rightShoulder,
++        this.armIk.rightTargetWorld,
++        null,
++        1
++      );
++      this.rig.rightShoulder.quaternion.slerp(this.ikShoulderQuat, this.rightIkWeight);
++      this.rig.rightElbow.quaternion.copy(this.rightElbowBaseQuat).slerp(this.ikElbowQuat, this.rightIkWeight);
++    }
++
+     // --- Left Arm (Relaxed trim -> Panic flail -> WristZoom raised close-up -> Limp droop) ---
+     const leftHoverPitch = -0.16 + Math.cos(this.elapsed * 0.85) * 0.035;
+     const leftHoverYaw = 0.14;
+@@ -445,6 +513,26 @@ export class DiverAnimator {
+       0
+     );
+ 
++    // Optional Level 2 Left-Arm 2-Bone IK (Rope Grip or Tactile Wall-Search palm drag)
++    if (this.leftIkWeight > 0.002 && this.armIk.leftMode !== 'normal') {
++      this.leftShoulderBaseQuat.copy(this.rig.leftShoulder.quaternion);
++      this.leftElbowBaseQuat.copy(this.rig.leftElbow.quaternion);
++      const upHintWorld =
++        this.armIk.leftMode === 'wallSearch' ? this.armIk.leftUpHintWorld : null;
++      this.solveTwoBoneArmIk(
++        this.rig.leftShoulder,
++        this.armIk.leftTargetWorld,
++        upHintWorld,
++        -1
++      );
++      this.rig.leftShoulder.quaternion
++        .copy(this.leftShoulderBaseQuat)
++        .slerp(this.ikShoulderQuat, this.leftIkWeight);
++      this.rig.leftElbow.quaternion
++        .copy(this.leftElbowBaseQuat)
++        .slerp(this.ikElbowQuat, this.leftIkWeight);
++    }
++
+     // --- LEGS & FINS (Trim Hover vs Controlled Frog-Kick vs Panic Flutter-Kick vs Limp) ---
+     // Note: legs extend along +Z, so +X rotation pitches legs DOWNWARD (-Y) and -X bends UPWARD (+Y).
+ 
+@@ -547,4 +635,102 @@ export class DiverAnimator {
+     // Keep setFinFlex hook for rig API compatibility
+     this.rig.setFinFlex(0, 0, 0, 0);
+   }
++
++  /**
++   * Analytical 2-bone arm IK in torsoPivot local space (zero allocations).
++   * Writes solved shoulder & elbow local quaternions into `this.ikShoulderQuat` and `this.ikElbowQuat`.
++   * side = -1 for left arm, +1 for right arm.
++   */
++  private solveTwoBoneArmIk(
++    shoulderBone: THREE.Bone,
++    targetWorld: THREE.Vector3,
++    upHintWorld: THREE.Vector3 | null,
++    side: -1 | 1
++  ): void {
++    this.invTorsoMat.copy(this.rig.torsoPivot.matrixWorld).invert();
++    this.ikTargetLocal.copy(targetWorld).applyMatrix4(this.invTorsoMat);
++    this.ikShoulderLocal.copy(shoulderBone.position);
++    this.ikToTarget.subVectors(this.ikTargetLocal, this.ikShoulderLocal);
++
++    const rawDist = this.ikToTarget.length();
++    if (rawDist < 1e-4) {
++      this.ikShoulderQuat.identity();
++      this.ikElbowQuat.identity();
++      return;
++    }
++
++    const maxReach = UPPER_ARM_LEN + FOREARM_PALM_LEN - 0.012;
++    const minReach = 0.14;
++    const dist = THREE.MathUtils.clamp(rawDist, minReach, maxReach);
++    this.ikDirU.copy(this.ikToTarget).multiplyScalar(1 / rawDist);
++
++    // Law of cosines for shoulder angle alpha
++    const cosAlpha = THREE.MathUtils.clamp(
++      (UPPER_ARM_LEN * UPPER_ARM_LEN + dist * dist - FOREARM_PALM_LEN * FOREARM_PALM_LEN) /
++        (2 * UPPER_ARM_LEN * dist),
++      -1,
++      1
++    );
++    const alpha = Math.acos(cosAlpha);
++
++    // Natural outward-downward elbow pole direction in torsoPivot local space
++    this.ikPole.set(side * 0.78, -0.52, 0.34).normalize();
++    const poleDot = this.ikPole.dot(this.ikDirU);
++    this.ikBendAxis.copy(this.ikPole).addScaledVector(this.ikDirU, -poleDot);
++    if (this.ikBendAxis.lengthSq() < 1e-5) {
++      this.ikBendAxis.set(side, -0.3, 0).normalize();
++    } else {
++      this.ikBendAxis.normalize();
++    }
++
++    // Upper arm & forearm unit directions in torsoPivot space
++    this.ikUpperDir
++      .copy(this.ikDirU)
++      .multiplyScalar(Math.cos(alpha))
++      .addScaledVector(this.ikBendAxis, Math.sin(alpha))
++      .normalize();
++
++    this.ikForeDir
++      .copy(this.ikDirU)
++      .multiplyScalar(dist)
++      .addScaledVector(this.ikUpperDir, -UPPER_ARM_LEN)
++      .normalize();
++
++    // Up hint (controls dorsal forearm/+Y orientation so palm/-Y faces rope or flat against rock wall)
++    if (upHintWorld) {
++      this.ikUpHintLocal.copy(upHintWorld).transformDirection(this.invTorsoMat).normalize();
++    } else {
++      this.ikUpHintLocal.set(0, 1, 0);
++    }
++
++    // Build shoulder orientation (-Z = ikUpperDir)
++    this.ikBasisZ.copy(this.ikUpperDir).negate();
++    this.ikBasisX.crossVectors(this.ikUpHintLocal, this.ikBasisZ);
++    if (this.ikBasisX.lengthSq() < 1e-5) {
++      this.ikBasisX.set(1, 0, 0);
++    } else {
++      this.ikBasisX.normalize();
++    }
++    this.ikBasisY.crossVectors(this.ikBasisZ, this.ikBasisX).normalize();
++    this.ikBasisMat.makeBasis(this.ikBasisX, this.ikBasisY, this.ikBasisZ);
++    this.ikShoulderQuat.setFromRotationMatrix(this.ikBasisMat);
++
++    // Build forearm orientation (-Z = ikForeDir) and convert to elbow-local quaternion
++    this.ikBasisZ.copy(this.ikForeDir).negate();
++    this.ikBasisX.crossVectors(this.ikUpHintLocal, this.ikBasisZ);
++    if (this.ikBasisX.lengthSq() < 1e-5) {
++      this.ikBasisX.copy(this.ikUpperDir);
++      this.ikBasisX.cross(this.ikBasisZ);
++      if (this.ikBasisX.lengthSq() < 1e-5) this.ikBasisX.set(1, 0, 0);
++      else this.ikBasisX.normalize();
++    } else {
++      this.ikBasisX.normalize();
++    }
++    this.ikBasisY.crossVectors(this.ikBasisZ, this.ikBasisX).normalize();
++    this.ikBasisMat.makeBasis(this.ikBasisX, this.ikBasisY, this.ikBasisZ);
++    this.ikForeQuat.setFromRotationMatrix(this.ikBasisMat);
++
++    this.ikInvShoulderQuat.copy(this.ikShoulderQuat).invert();
++    this.ikElbowQuat.copy(this.ikInvShoulderQuat).multiply(this.ikForeQuat);
++  }
+ }
+diff --git a/src/character/DiverRig.ts b/src/character/DiverRig.ts
+index 0c61689..fbd32e3 100644
+--- a/src/character/DiverRig.ts
++++ b/src/character/DiverRig.ts
+@@ -1,6 +1,7 @@
+ import * as THREE from 'three';
+ import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
+ import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
++import * as SkeletonUtils from 'three/addons/utils/SkeletonUtils.js';
+ import diverModelUrl from '../assets/models/cave_diver.glb?url';
+ import { getSharedDiverTextures } from './DiverTextures';
+ 
+@@ -107,7 +108,7 @@ function buildBeveledBlock(
+   return geo;
+ }
+ 
+-interface SharedDiverLightUniforms {
++export interface SharedDiverLightUniforms {
+   uTorchSpillPos: { value: THREE.Vector3 };
+   uTorchDir: { value: THREE.Vector3 };
+   uTorchSpillColor: { value: THREE.Color };
+@@ -119,7 +120,7 @@ interface SharedDiverLightUniforms {
+   uBeamScatterPos: { value: THREE.Vector3 };
+ }
+ 
+-interface RimShaderOptions {
++export interface RimShaderOptions {
+   rimHex: number;
+   rimStrength: number;
+   rimPower: number;
+@@ -161,7 +162,7 @@ interface RimShaderOptions {
+  * local torch/console bounce spill + procedural brushed-metal reflection/anisotropic streaks
+  * directly into opaque MeshStandardMaterial / MeshPhysicalMaterial (leaves abyss #000000 untouched).
+  */
+-function applyDiverRimShader(
++export function applyDiverRimShader(
+   mat: THREE.MeshStandardMaterial | THREE.MeshPhysicalMaterial,
+   shared: SharedDiverLightUniforms,
+   opts: RimShaderOptions
+@@ -466,7 +467,7 @@ if ( uConsoleSpillStrength > 0.001 ) {
+   };
+ }
+ 
+-interface ModelRegionShading {
++export interface ModelRegionShading {
+   /** Output brightness scale reached on the legs/fins behind the hips, so the near legs recede behind the torso. */
+   legScale?: number;
+ }
+@@ -475,7 +476,7 @@ interface ModelRegionShading {
+  * Chains a small bind-space (pre-skinning) region shading pass onto a model material that already
+  * carries the diver rim shader. Bind-space masks follow the skinned surface exactly through any pose.
+  */
+-function applyModelRegionShading(mat: THREE.MeshStandardMaterial, opts: ModelRegionShading): void {
++export function applyModelRegionShading(mat: THREE.MeshStandardMaterial, opts: ModelRegionShading): void {
+   const prevCompile = mat.onBeforeCompile;
+   const prevKey = mat.customProgramCacheKey();
+   const tag = `${opts.legScale !== undefined ? 'l' : ''}`;
+@@ -511,7 +512,7 @@ outgoingLight *= btlRegionScale;
+ }
+ 
+ /** Skin joint names in the cave_diver.glb armature (identical to the animator's rig joints). */
+-const BONE_NAMES = [
++export const BONE_NAMES = [
+   'RootBone',
+   'TorsoPivot',
+   'HeadPivot',
+@@ -526,22 +527,49 @@ const BONE_NAMES = [
+   'RightKnee',
+   'RightAnkle',
+ ] as const;
+-type DiverBoneName = (typeof BONE_NAMES)[number];
++export type DiverBoneName = (typeof BONE_NAMES)[number];
+ 
+ /** rig.root-space z of the model's hips (its RootBone): centres the torso on the rig origin. */
+-const MODEL_HIP_Z = 0.27;
++export const MODEL_HIP_Z = 0.27;
+ /** Subtle head lift / scale on HeadPivot so the hooded head reads cleanly above the twinset manifold. */
+-const HEAD_RAISE_Y = 0.018;
+-const HEAD_SCALE = 1.07;
++export const HEAD_RAISE_Y = 0.018;
++export const HEAD_SCALE = 1.07;
+ 
+ export class DiverRig {
++  private static rawTemplatePromise: Promise<THREE.Object3D> | null = null;
++
++  /**
++   * Loads cave_diver.glb once and returns a fresh SkeletonUtils.clone with cloned materials
++   * so player and AI buddies (e.g., Tao in Level 2) share the single asset fetch with independent
++   * skeletons and materials.
++   */
++  public static async cloneModel(): Promise<THREE.Object3D> {
++    if (!DiverRig.rawTemplatePromise) {
++      DiverRig.rawTemplatePromise = new GLTFLoader()
++        .loadAsync(diverModelUrl)
++        .then((gltf) => gltf.scene);
++    }
++    const template = await DiverRig.rawTemplatePromise;
++    const cloned = SkeletonUtils.clone(template);
++    cloned.traverse((obj) => {
++      const mesh = obj as THREE.Mesh;
++      if (!mesh.isMesh) return;
++      if (Array.isArray(mesh.material)) {
++        mesh.material = mesh.material.map((m) => m.clone());
++      } else if (mesh.material) {
++        mesh.material = mesh.material.clone();
++      }
++    });
++    return cloned;
++  }
++
+   /**
+    * Loads the sculpted, rigged cave-diver GLB (CC-BY-4.0 "Scuba Diver" by turelljc, adapted) and
+    * builds the rig around its own skeleton. Resolve this before the first rendered frame.
+    */
+   public static async load(): Promise<DiverRig> {
+-    const gltf = await new GLTFLoader().loadAsync(diverModelUrl);
+-    return new DiverRig(gltf.scene);
++    const model = await DiverRig.cloneModel();
++    return new DiverRig(model);
+   }
+ 
+   public readonly root = new THREE.Group();
+@@ -573,6 +601,9 @@ export class DiverRig {
+   public readonly wristConsoleGroup = new THREE.Group();
+   public readonly wristCameraAnchor = new THREE.Object3D();
+   public readonly wristLookAnchor = new THREE.Object3D();
++  public readonly leftPalmAnchor = new THREE.Object3D();
++  public readonly rightPalmAnchor = new THREE.Object3D();
++  public readonly longHoseOriginAnchor = new THREE.Object3D();
+ 
+   // Display meshes / materials exposed to DiegeticGearDisplay & AbyssSceneRig
+   public readonly wristDisplayMesh: THREE.Mesh;
+@@ -904,6 +935,16 @@ export class DiverRig {
+     this.rimLightMount.position.set(0.06, 0.60, -0.40);
+     this.torsoPivot.add(this.rimLightMount);
+ 
++    // Long-hose regulator origin on the right-side first-stage turret & palm IK anchors
++    this.longHoseOriginAnchor.position.set(0.095, 0.215, -0.455);
++    this.torsoPivot.add(this.longHoseOriginAnchor);
++
++    this.leftPalmAnchor.position.set(0.0, -0.015, -0.33);
++    this.leftElbow.add(this.leftPalmAnchor);
++
++    this.rightPalmAnchor.position.set(0.0, -0.015, -0.33);
++    this.rightElbow.add(this.rightPalmAnchor);
++
+     // =========================================================================
+     // 3. HEAD MOUNTS: regulator exhaust (bubbles) & backup light on the left mask strap.
+     //    The model's head faces forward-down; its regulator second stage sits under the mask at
+diff --git a/src/core/DiveController.ts b/src/core/DiveController.ts
+index 3230a9f..2d14c9c 100644
+--- a/src/core/DiveController.ts
++++ b/src/core/DiveController.ts
+@@ -1,5 +1,5 @@
+ import * as THREE from 'three';
+-import type { BreathState, DiverPhysiology, TankState } from '../types';
++import type { BreathState, DiverPhysiology, GasMix, TankState } from '../types';
+ import type { CaveCollider } from './CaveCollider';
+ import { PhysiologySim, type PhysiologyStepInput } from './PhysiologySim';
+ 
+@@ -48,6 +48,9 @@ export class DiveController {
+ 
+   private onCycleTorchCb: (() => void) | null = null;
+   private onToggleBackupCb: (() => void) | null = null;
++  private onGasSwitchCb: ((slot: 1 | 2 | 3) => void) | null = null;
++  private onInteractPressCb: (() => void) | null = null;
++  public gasBurnMultiplier = 1.0;
+ 
+   // Pre-allocated physiology step input (zero per-frame heap allocations)
+   private readonly physInput: PhysiologyStepInput = {
+@@ -56,6 +59,7 @@ export class DiveController {
+     isPanicKicking: false,
+     isCalmBreathing: false,
+     voidDread: 0,
++    gasBurnMultiplier: 1.0,
+   };
+ 
+   // Scratch vectors (zero per-frame heap allocations)
+@@ -126,6 +130,30 @@ export class DiveController {
+     this.onToggleBackupCb = onToggleBackup;
+   }
+ 
++  public setLevelCallbacks(
++    onInteractPress: (() => void) | null,
++    onGasSwitch: ((slot: 1 | 2 | 3) => void) | null
++  ): void {
++    this.onInteractPressCb = onInteractPress;
++    this.onGasSwitchCb = onGasSwitch;
++  }
++
++  public setGasMix(gas: GasMix, psi?: number, maxPsi?: number): void {
++    this.tank.gas = { ...gas };
++    if (maxPsi !== undefined) this.tank.maxPsi = maxPsi;
++    if (psi !== undefined) {
++      this.setPsi(psi);
++    }
++  }
++
++  public isInteractHeld(): boolean {
++    return this.keysDown.has('KeyE');
++  }
++
++  public isKeyDown(code: string): boolean {
++    return this.keysDown.has(code);
++  }
++
+   private handleKeyDown(e: KeyboardEvent): void {
+     const code = e.code;
+ 
+@@ -154,6 +182,14 @@ export class DiveController {
+         this.onCycleTorchCb?.();
+       } else if (code === 'KeyB') {
+         this.onToggleBackupCb?.();
++      } else if (code === 'KeyE') {
++        this.onInteractPressCb?.();
++      } else if (code === 'Digit1') {
++        this.onGasSwitchCb?.(1);
++      } else if (code === 'Digit2') {
++        this.onGasSwitchCb?.(2);
++      } else if (code === 'Digit3') {
++        this.onGasSwitchCb?.(3);
+       }
+     }
+ 
+@@ -338,6 +374,7 @@ export class DiveController {
+     this.physInput.isPanicKicking = this.isPanicKicking;
+     this.physInput.isCalmBreathing = this.isCalmBreathing;
+     this.physInput.voidDread = voidDread;
++    this.physInput.gasBurnMultiplier = this.gasBurnMultiplier;
+     this.physiologySim.step(dt, this.tank, this.physInput);
+   }
+ }
+diff --git a/src/core/PhysiologySim.ts b/src/core/PhysiologySim.ts
+index 22ecb74..4014067 100644
+--- a/src/core/PhysiologySim.ts
++++ b/src/core/PhysiologySim.ts
+@@ -45,6 +45,8 @@ export interface PhysiologyStepInput {
+   isPanicKicking: boolean;
+   isCalmBreathing: boolean;
+   voidDread: number;
++  /** Optional gas consumption multiplier (e.g. 2.0 when sharing one tank during buddy tow) */
++  gasBurnMultiplier?: number;
+ }
+ 
+ /**
+@@ -316,9 +318,12 @@ export class PhysiologySim {
+     if (tank.valveOpen && tank.psi > 0) {
+       const panicMult = 1.0 + 1.4 * s.panic;
+       const flutterMult = input.isPanicKicking ? 2.2 : 1.0;
++      const shareMult = input.gasBurnMultiplier ?? 1.0;
+       const freeFlowBonus = tank.isFreeFlowing ? 28.0 : 0.0;
+       const deltaPsi =
+-        (RMV_BASE_PSI_PER_SEC * panicMult * flutterMult + freeFlowBonus) * ambientAta * dt;
++        (RMV_BASE_PSI_PER_SEC * panicMult * flutterMult * shareMult + freeFlowBonus) *
++        ambientAta *
++        dt;
+       tank.psi = Math.max(0, tank.psi - deltaPsi);
+     }
+ 
+diff --git a/src/core/ThirdPersonCamera.ts b/src/core/ThirdPersonCamera.ts
+index 0922b80..d3ab522 100644
+--- a/src/core/ThirdPersonCamera.ts
++++ b/src/core/ThirdPersonCamera.ts
+@@ -42,6 +42,9 @@ const VOID_LOOK_DOWN = -4.9;
+ // TightTunnel squeeze targets (camera tucks in low and close over the shoulder)
+ const TIGHT_OFFSET_X = 0.36;
+ const TIGHT_OFFSET_Y = 0.2;
++const TIGHT_PROFILE_DIST = 1.05;
++const TIGHT_PROFILE_FOV = 62;
++const TIGHT_PROFILE_LOOK_DOWN_DEG = 13;
+ 
+ const WRIST_FOV = 48;
+ const CAMERA_SPHERE_RADIUS = 0.25;
+@@ -62,6 +65,11 @@ export class ThirdPersonCamera {
+   private pointerLocked = false;
+   private forcePitch: number | null = null;
+   private mouseSensitivity = 0.0022;
++  private tightProfileEnabled = false;
++  private tightProfileDist = TIGHT_PROFILE_DIST;
++  private tightProfileOffsetX = TIGHT_OFFSET_X;
++  private tightProfileOffsetY = TIGHT_OFFSET_Y;
++  private tightProfileLookDownDeg = TIGHT_PROFILE_LOOK_DOWN_DEG;
+ 
+   // Damped state variables
+   private currentDist = EXPLORE_DIST;
+@@ -125,6 +133,32 @@ export class ThirdPersonCamera {
+     this.pitch = this.forcePitch;
+   }
+ 
++  /**
++   * Level 2 (Jiudan North) tight over-shoulder pull-in profile (~1.0m, offset 0.36 right, 0.20 up)
++   * so the diver always remains cleanly legible inside 2m murk; keeps BVH anti-clipping active.
++   */
++  public setTightPullInProfile(
++    enabled: boolean,
++    dist = TIGHT_PROFILE_DIST,
++    offsetX = TIGHT_OFFSET_X,
++    offsetY = TIGHT_OFFSET_Y,
++    lookDownDeg = TIGHT_PROFILE_LOOK_DOWN_DEG
++  ): void {
++    this.tightProfileEnabled = enabled;
++    this.tightProfileDist = THREE.MathUtils.clamp(dist, 0.85, 1.2);
++    this.tightProfileOffsetX = offsetX;
++    this.tightProfileOffsetY = offsetY;
++    this.tightProfileLookDownDeg = lookDownDeg;
++    if (enabled) {
++      this.voidDread = 0;
++      this.currentRight = this.tightProfileOffsetX;
++      this.currentHeight = this.tightProfileOffsetY;
++      this.currentFov = TIGHT_PROFILE_FOV;
++      this.camera.fov = this.currentFov;
++      this.camera.updateProjectionMatrix();
++    }
++  }
++
+   public isPointerLocked(): boolean {
+     return this.pointerLocked;
+   }
+@@ -195,13 +229,19 @@ export class ThirdPersonCamera {
+     wristCamLookAt: THREE.Vector3
+   ): void {
+     const downHit = collider.raycast(diverPos, this.downDir, 25);
+-    this.overDeepVoid = !downHit.hit || downHit.distance > 20;
+-    const wantVoid = !wristZoomActive && this.overDeepVoid && this.pitch < VOID_PITCH_THRESHOLD;
++    this.overDeepVoid = !this.tightProfileEnabled && (!downHit.hit || downHit.distance > 20);
++    const wantVoid =
++      !this.tightProfileEnabled && !wristZoomActive && this.overDeepVoid && this.pitch < VOID_PITCH_THRESHOLD;
+ 
+     this.voidDread = wantVoid ? 1 : 0;
+     this.wristBlend = wristZoomActive ? 1 : 0;
+-    this.currentHeight = THREE.MathUtils.lerp(EXPLORE_OFFSET_Y, VOID_OFFSET_Y, this.voidDread);
+-    this.currentRight = THREE.MathUtils.lerp(EXPLORE_OFFSET_X, VOID_OFFSET_X, this.voidDread);
++    const baseHeight = this.tightProfileEnabled ? this.tightProfileOffsetY : EXPLORE_OFFSET_Y;
++    const baseRight = this.tightProfileEnabled ? this.tightProfileOffsetX : EXPLORE_OFFSET_X;
++    const baseDist = this.tightProfileEnabled ? this.tightProfileDist : EXPLORE_DIST;
++    const baseModeFov = this.tightProfileEnabled ? TIGHT_PROFILE_FOV : EXPLORE_FOV;
++
++    this.currentHeight = THREE.MathUtils.lerp(baseHeight, VOID_OFFSET_Y, this.voidDread);
++    this.currentRight = THREE.MathUtils.lerp(baseRight, VOID_OFFSET_X, this.voidDread);
+ 
+     // Pre-compute exact unobstructed shoulder-to-ideal arm length so frame 0 lands on exact SPEC offset
+     this.euler.set(this.pitch, this.yaw, 0, 'YXZ');
+@@ -209,7 +249,7 @@ export class ThirdPersonCamera {
+     this.aimDir.set(0, 0, -1).applyQuaternion(this.orbitQuat).normalize();
+     this.camRight.set(1, 0, 0).applyQuaternion(this.orbitQuat).normalize();
+ 
+-    const desiredDist = THREE.MathUtils.lerp(EXPLORE_DIST, VOID_DIST, this.voidDread);
++    const desiredDist = THREE.MathUtils.lerp(baseDist, VOID_DIST, this.voidDread);
+     this.computePivot(diverPos);
+     this.idealPos
+       .copy(this.pivotPos)
+@@ -218,7 +258,7 @@ export class ThirdPersonCamera {
+       .addScaledVector(this.aimDir, -desiredDist);
+     this.currentDist = this.idealPos.distanceTo(this.shoulderPos);
+ 
+-    const baseFov = THREE.MathUtils.lerp(EXPLORE_FOV, VOID_FOV, this.voidDread);
++    const baseFov = THREE.MathUtils.lerp(baseModeFov, VOID_FOV, this.voidDread);
+     this.currentFov = THREE.MathUtils.lerp(baseFov, WRIST_FOV, this.wristBlend);
+     this.camera.fov = this.currentFov;
+     this.camera.updateProjectionMatrix();
+@@ -239,16 +279,23 @@ export class ThirdPersonCamera {
+       this.pitch = this.forcePitch;
+     }
+ 
+-    // 1. Periodic downward raycast every 0.25s for VoidDread abyss detection
+-    this.voidCheckAccum += dt;
+-    if (this.voidCheckAccum >= 0.25) {
+-      this.voidCheckAccum = 0;
+-      const downHit = collider.raycast(diverPos, this.downDir, 25.0);
+-      this.overDeepVoid = !downHit.hit || downHit.distance > 20.0;
++    // 1. Periodic downward raycast every 0.25s for VoidDread abyss detection (disabled in tight murk profile)
++    if (this.tightProfileEnabled) {
++      this.overDeepVoid = false;
++    } else {
++      this.voidCheckAccum += dt;
++      if (this.voidCheckAccum >= 0.25) {
++        this.voidCheckAccum = 0;
++        const downHit = collider.raycast(diverPos, this.downDir, 25.0);
++        this.overDeepVoid = !downHit.hit || downHit.distance > 20.0;
++      }
+     }
+ 
+     const wantVoidDread =
+-      !wristZoomActive && this.overDeepVoid && this.pitch < VOID_PITCH_THRESHOLD;
++      !this.tightProfileEnabled &&
++      !wristZoomActive &&
++      this.overDeepVoid &&
++      this.pitch < VOID_PITCH_THRESHOLD;
+ 
+     // Frame-rate independent exponential smoothing
+     const voidAlpha = 1 - Math.exp(-(wantVoidDread ? 1.8 : 2.6) * dt);
+@@ -270,9 +317,13 @@ export class ThirdPersonCamera {
+ 
+     // 3. Target third-person spring-arm dimensions (Explore <-> VoidDread), measured from the
+     // upper-back pivot. Explore: (0.64 right, 0.56 up, 1.8 back); VoidDread: (0.92, 1.1, 5.2)
+-    const desiredDist = THREE.MathUtils.lerp(EXPLORE_DIST, VOID_DIST, this.voidDread);
+-    const desiredHeight = THREE.MathUtils.lerp(EXPLORE_OFFSET_Y, VOID_OFFSET_Y, this.voidDread);
+-    const desiredRight = THREE.MathUtils.lerp(EXPLORE_OFFSET_X, VOID_OFFSET_X, this.voidDread);
++    // In Level 2 tight murk profile: (0.36 right, 0.20 up, ~1.05 back).
++    const baseDist = this.tightProfileEnabled ? this.tightProfileDist : EXPLORE_DIST;
++    const baseHeight = this.tightProfileEnabled ? this.tightProfileOffsetY : EXPLORE_OFFSET_Y;
++    const baseRight = this.tightProfileEnabled ? this.tightProfileOffsetX : EXPLORE_OFFSET_X;
++    const desiredDist = THREE.MathUtils.lerp(baseDist, VOID_DIST, this.voidDread);
++    const desiredHeight = THREE.MathUtils.lerp(baseHeight, VOID_OFFSET_Y, this.voidDread);
++    const desiredRight = THREE.MathUtils.lerp(baseRight, VOID_OFFSET_X, this.voidDread);
+ 
+     // Upper-back pivot + shoulder origin for BVH sphere-cast
+     this.computePivot(diverPos);
+@@ -344,7 +395,10 @@ export class ThirdPersonCamera {
+     //   ahead fills the right of the frame. It never aims down at the diver's back.
+     // - VoidDread: blends toward a point 4m ahead and 4.9m below the diver so the small suspended
+     //   diver floats in the upper frame while the torch blade plunges into pure black.
+-    const lookDownTan = Math.tan(EXPLORE_LOOK_DOWN_DEG * DEG2RAD);
++    const lookDownDeg = this.tightProfileEnabled
++      ? this.tightProfileLookDownDeg
++      : EXPLORE_LOOK_DOWN_DEG;
++    const lookDownTan = Math.tan(lookDownDeg * DEG2RAD);
+     this.lookDir.copy(this.aimDir).addScaledVector(this.camUp, -lookDownTan).normalize();
+     this.idealLookAt.copy(this.resolvedPos).addScaledVector(this.lookDir, LOOK_AHEAD);
+     if (this.voidDread > 0) {
+@@ -408,7 +462,8 @@ export class ThirdPersonCamera {
+     }
+ 
+     // 7. Smooth FOV transition
+-    const baseFov = THREE.MathUtils.lerp(EXPLORE_FOV, VOID_FOV, this.voidDread);
++    const baseModeFov = this.tightProfileEnabled ? TIGHT_PROFILE_FOV : EXPLORE_FOV;
++    const baseFov = THREE.MathUtils.lerp(baseModeFov, VOID_FOV, this.voidDread);
+     const targetFov = THREE.MathUtils.lerp(baseFov, WRIST_FOV, this.wristBlend);
+     const fovAlpha = 1 - Math.exp(-5.5 * dt);
+     const nextFov = this.currentFov + (targetFov - this.currentFov) * fovAlpha;
+@@ -421,7 +476,7 @@ export class ThirdPersonCamera {
+     // 8. Report active CameraMode
+     if (this.wristBlend > 0.35 || wristZoomActive) {
+       this.mode = 'WristZoom';
+-    } else if (inTightTunnel) {
++    } else if (inTightTunnel || this.tightProfileEnabled) {
+       this.mode = 'TightTunnel';
+     } else if (this.voidDread > 0.25) {
+       this.mode = 'VoidDread';
+diff --git a/src/main.ts b/src/main.ts
+index bccf2e0..e7bd47a 100644
+--- a/src/main.ts
++++ b/src/main.ts
+@@ -3,10 +3,12 @@ import type {
+   BtlDebugApi,
+   BtlDebugState,
+   LevelConfig,
++  M4BeatId,
+   PhysiologyOverrides,
+   TorchMode,
+ } from './types';
+-import { buildSandboxShaft } from './levels/SandboxShaft';
++import { buildSandboxShaft, type SandboxShaftResult } from './levels/SandboxShaft';
++import { Level2JiudanNorth } from './levels/Level2_JiudanNorth';
+ import { CaveCollider } from './core/CaveCollider';
+ import { DiveController } from './core/DiveController';
+ import { ThirdPersonCamera } from './core/ThirdPersonCamera';
+@@ -50,8 +52,9 @@ async function bootstrap(): Promise<void> {
+     throw new Error('Missing #app-canvas element');
+   }
+ 
+-  // URL params for headless screenshot inspection (?wrist=1, ?look=down)
++  // URL params for level routing (?level=2) and headless screenshot inspection (?wrist=1, ?look=down)
+   const params = new URLSearchParams(window.location.search);
++  const isLevel2 = params.get('level') === '2';
+   const forceWrist = params.get('wrist') === '1';
+   const forceLookDown = params.get('look') === 'down';
+ 
+@@ -83,13 +86,28 @@ async function bootstrap(): Promise<void> {
+     180
+   );
+ 
+-  // --- World Geometry & Multi-Mesh BVH Collider (limestone shaft + sediment silt terrace) ---
+-  const shaft = buildSandboxShaft();
+-  scene.add(shaft.group);
+-  const collider = new CaveCollider(shaft.colliderMeshes);
++  // --- World Geometry & Multi-Mesh BVH Collider (default Sandbox vs ?level=2 Jiudan North) ---
++  let shaft: SandboxShaftResult | null = null;
++  let level2: Level2JiudanNorth | null = null;
++  let collider: CaveCollider;
++  let controller: DiveController;
++
++  if (isLevel2) {
++    level2 = new Level2JiudanNorth(scene);
++    collider = new CaveCollider(level2.world.colliderMeshes);
++    controller = new DiveController(
++      level2.startPos.y,
++      level2.startPos.x,
++      level2.startPos.z
++    );
++  } else {
++    shaft = buildSandboxShaft();
++    scene.add(shaft.group);
++    collider = new CaveCollider(shaft.colliderMeshes);
++    controller = new DiveController(-SANDBOX_CONFIG.startDepthMeters);
++  }
+ 
+-  // --- Physics Controller, Camera & Audio ---
+-  const controller = new DiveController(-SANDBOX_CONFIG.startDepthMeters);
++  // --- Camera & Audio ---
+   const tpCamera = new ThirdPersonCamera(camera, canvas);
+   const audio = new ProceduralDiveAudio();
+ 
+@@ -156,6 +174,10 @@ async function bootstrap(): Promise<void> {
+   const diverRig = await rigPromise;
+   scene.add(diverRig.root);
+ 
++  if (level2) {
++    await level2.initBuddy(scene);
++  }
++
+   // --- Animator, Diegetic Gear, Abyss Lighting, Volumetric Silt & Post-Processing ---
+   const animator = new DiverAnimator(diverRig);
+   const gearDisplay = new DiegeticGearDisplay(diverRig, scene);
+@@ -163,16 +185,37 @@ async function bootstrap(): Promise<void> {
+   const siltSystem = new SiltSystem(scene);
+   const postProcess = new PostProcessPipeline(renderer, scene, camera);
+ 
++  // Configure Level 2 (Jiudan North) 2m rain-runoff murk, tight ~1.0m over-shoulder pull-in & technical gas
++  if (level2) {
++    tpCamera.setTightPullInProfile(true);
++    tpCamera.yaw = level2.startYaw;
++    tpCamera.pitch = level2.startPitch;
++    abyssRig.applyRainMurkPreset(scene);
++    siltSystem.setFogDensity(0.34);
++    gearDisplay.setFogDensity(0.34);
++    gearDisplay.setDisplayStyle('lcd', 'TX 8/70');
++    controller.setGasMix({ name: 'TRIMIX', o2: 0.08, n2: 0.22, he: 0.70 }, 2400, 3000);
++    controller.setLevelCallbacks(
++      () => level2.handleInteractPress(controller, gearDisplay),
++      (slot) => level2.handleGasSwitch(slot, controller, gearDisplay)
++    );
++  }
++
+   // Pre-allocated list of non-cave meshes hidden during the cave depth pre-pass
+-  // (keeps soft-particle depth pre-pass to 2 draw calls: shaftMesh + siltFloorMesh -> total < 30 draw calls)
++  // (keeps soft-particle depth pre-pass minimal)
+   const depthPrePassHideList: THREE.Object3D[] = [
+     diverRig.root,
+     siltSystem.mesh,
+     gearDisplay.bubbleMesh,
+     abyssRig.torchConeMesh,
+     abyssRig.marineSnowMesh,
+-    shaft.surfaceMesh,
+   ];
++  if (shaft) {
++    depthPrePassHideList.push(shaft.surfaceMesh);
++  }
++  if (level2) {
++    depthPrePassHideList.push(...level2.getDepthPrePassHideObjects());
++  }
+ 
+   // Bind torch controls, wall collision clink audio & silt-floor scrape puffs
+   controller.setTorchCallbacks(
+@@ -233,6 +276,11 @@ async function bootstrap(): Promise<void> {
+     );
+   };
+   snapRigAndCamera(forceWrist);
++  if (level2) {
++    level2.update(0.016, controller, diverRig, animator, collider, abyssRig, gearDisplay);
++    snapRigAndCamera(forceWrist);
++    level2.syncPostAnimator(diverRig, abyssRig);
++  }
+ 
+   // --- Resize Handling ---
+   const handleResize = (): void => {
+@@ -273,9 +321,59 @@ async function bootstrap(): Promise<void> {
+     dcsDamage: phys.dcsDamage,
+     siltCount: siltSystem.activeCount,
+     alive: phys.alive,
++    level: isLevel2 ? 2 : 0,
++    ...(level2
++      ? {
++          m4Beat: level2.activeBeat,
++          ropeSnapped: level2.guideLine.ropeSnapped,
++          taoState: level2.getTaoState(),
++          gasMix: controller.tank.gas.name,
++          holdingRope: level2.holdingRope,
++          wallSearching: level2.wallSearching,
++          towingTao: level2.towingTao,
++          endingBranch: level2.getEndingBranch(),
++          debriefVisible: level2.ending.isVisible,
++        }
++      : {}),
+   };
+   window.__btl = debugState;
+ 
++  const syncDebugState = (): void => {
++    debugState.position.x = Number(controller.position.x.toFixed(3));
++    debugState.position.y = Number(controller.position.y.toFixed(3));
++    debugState.position.z = Number(controller.position.z.toFixed(3));
++    debugState.cameraMode = tpCamera.mode;
++    debugState.psi = Math.round(controller.tank.psi);
++    debugState.fps = Math.round(fpsSmoothed);
++    debugState.depthFt = Number(phys.depthFt.toFixed(1));
++    debugState.voidDread = Number(tpCamera.voidDread.toFixed(3));
++    debugState.panic = Number(phys.panic.toFixed(3));
++    debugState.heartRateBpm = Math.round(phys.heartRateBpm);
++    debugState.torchMode = abyssRig.torchMode;
++    debugState.drawCalls = renderer.info.render.calls;
++    debugState.co2Load = Number(phys.co2Load.toFixed(3));
++    debugState.narcosis = Number(phys.narcosis.toFixed(3));
++    debugState.oxToxLoad = Number(phys.oxToxLoad.toFixed(3));
++    debugState.hpns = Number(phys.hpns.toFixed(3));
++    debugState.decoCeilingFt = Number(phys.decoCeilingFt.toFixed(1));
++    debugState.decoRemainingSec = Math.round(phys.decoRemainingSec);
++    debugState.dcsDamage = Number(phys.dcsDamage.toFixed(3));
++    debugState.siltCount = siltSystem.activeCount;
++    debugState.alive = phys.alive;
++    if (level2) {
++      debugState.level = 2;
++      debugState.m4Beat = level2.activeBeat;
++      debugState.ropeSnapped = level2.guideLine.ropeSnapped;
++      debugState.taoState = level2.getTaoState();
++      debugState.gasMix = controller.tank.gas.name;
++      debugState.holdingRope = level2.holdingRope;
++      debugState.wallSearching = level2.wallSearching;
++      debugState.towingTao = level2.towingTao;
++      debugState.endingBranch = level2.getEndingBranch();
++      debugState.debriefVisible = level2.ending.isVisible;
++    }
++  };
++
+   let debugPaused = false;
+ 
+   // --- Headless / QA Debug Hooks ---
+@@ -290,6 +388,7 @@ async function bootstrap(): Promise<void> {
+       siltSystem.spawnAtDiver(controller.position, abyssRig.activeTorchDir, count);
+     },
+     teleportToSiltFloor(): void {
++      if (!shaft) return;
+       controller.teleportTo(
+         shaft.siltTeleportPos.x,
+         shaft.siltTeleportPos.y,
+@@ -334,6 +433,22 @@ async function bootstrap(): Promise<void> {
+     getBubbleCount(): number {
+       return gearDisplay.bubbleMesh.count;
+     },
++    m4Beat(beat: M4BeatId): void {
++      if (!level2) return;
++      started = true;
++      level2.jumpToBeat(
++        beat,
++        controller,
++        tpCamera,
++        diverRig,
++        animator,
++        collider,
++        abyssRig,
++        gearDisplay,
++        snapRigAndCamera
++      );
++      syncDebugState();
++    },
+   };
+   window.__btlDebug = debugApi;
+ 
+@@ -388,6 +503,12 @@ async function bootstrap(): Promise<void> {
+       interpPos.lerpVectors(controller.previousPosition, controller.position, alpha);
+       diverRig.root.position.copy(interpPos);
+ 
++      // 2b. Step Level 2 (Jiudan North) GuideLineSystem, Tao BuddyAI & IK overrides before animator
++      if (level2) {
++        diverRig.root.updateMatrixWorld(true);
++        level2.update(frameDt, controller, diverRig, animator, collider, abyssRig, gearDisplay);
++      }
++
+       // 3. Update articulated diver procedural animation & world fin-tip / torch trackers
+       const rayRange = THREE.MathUtils.lerp(18.0, 13.0, tpCamera.voidDread);
+       tpCamera.getCameraRayTarget(camRayTarget, rayRange);
+@@ -435,6 +556,11 @@ async function bootstrap(): Promise<void> {
+       tpCamera.getWristBlend()
+     );
+ 
++    // 7b. Sync Tao's dynamic yellow long-hose endpoints & torch uniforms on exact current-frame bone poses
++    if (level2) {
++      level2.syncPostAnimator(diverRig, abyssRig);
++    }
++
+     // 8. Sync torch cone & step volumetric silt cloud billows
+     siltSystem.setTorchState(
+       abyssRig.activeTorchPos,
+@@ -474,33 +600,15 @@ async function bootstrap(): Promise<void> {
+     postUniforms.time = elapsedSec;
+     postUniforms.narcosis = phys.narcosis;
+     postUniforms.hpns = phys.hpns;
+-    postUniforms.blackout = controller.physiologySim.blackoutFactor;
++    postUniforms.blackout = level2
++      ? Math.max(controller.physiologySim.blackoutFactor, level2.getMicroBlackoutBoost())
++      : controller.physiologySim.blackoutFactor;
+     postUniforms.painPulse = controller.physiologySim.painPulse;
+     postProcess.setUniforms(postUniforms);
+     postProcess.render();
+ 
+     // 11. Update window.__btl without heap allocations
+-    debugState.position.x = Number(controller.position.x.toFixed(3));
+-    debugState.position.y = Number(controller.position.y.toFixed(3));
+-    debugState.position.z = Number(controller.position.z.toFixed(3));
+-    debugState.cameraMode = tpCamera.mode;
+-    debugState.psi = Math.round(controller.tank.psi);
+-    debugState.fps = Math.round(fpsSmoothed);
+-    debugState.depthFt = Number(phys.depthFt.toFixed(1));
+-    debugState.voidDread = Number(tpCamera.voidDread.toFixed(3));
+-    debugState.panic = Number(phys.panic.toFixed(3));
+-    debugState.heartRateBpm = Math.round(phys.heartRateBpm);
+-    debugState.torchMode = abyssRig.torchMode;
+-    debugState.drawCalls = renderer.info.render.calls;
+-    debugState.co2Load = Number(phys.co2Load.toFixed(3));
+-    debugState.narcosis = Number(phys.narcosis.toFixed(3));
+-    debugState.oxToxLoad = Number(phys.oxToxLoad.toFixed(3));
+-    debugState.hpns = Number(phys.hpns.toFixed(3));
+-    debugState.decoCeilingFt = Number(phys.decoCeilingFt.toFixed(1));
+-    debugState.decoRemainingSec = Math.round(phys.decoRemainingSec);
+-    debugState.dcsDamage = Number(phys.dcsDamage.toFixed(3));
+-    debugState.siltCount = siltSystem.activeCount;
+-    debugState.alive = phys.alive;
++    syncDebugState();
+   };
+ 
+   requestAnimationFrame(tick);
+diff --git a/src/rendering/AbyssSceneRig.ts b/src/rendering/AbyssSceneRig.ts
+index a2b0f3b..d078aa6 100644
+--- a/src/rendering/AbyssSceneRig.ts
++++ b/src/rendering/AbyssSceneRig.ts
+@@ -83,6 +83,7 @@ const MARINE_SNOW_VERT = /* glsl */ `
+ 
+   uniform vec3 uCameraPos;
+   uniform vec3 uBoxCenter;
++  uniform float uBoxScale;
+   uniform float uTime;
+   uniform vec3 uTorchPos;
+   uniform vec3 uTorchDir;
+@@ -99,16 +100,16 @@ const MARINE_SNOW_VERT = /* glsl */ `
+   void main() {
+     vUv = uv;
+ 
+-    // Visible sinking drift + lazy underwater eddy wrapped in a 16m toroidal box
++    // Visible sinking drift + lazy underwater eddy wrapped in a toroidal box (16m default, tighter in murk)
+     vec3 drift = vec3(
+       sin(uTime * 0.28 + aSeed.x * 6.2831853) * 0.45,
+       -uTime * (0.14 + aSeed.y * 0.14),
+       cos(uTime * 0.23 + aSeed.z * 6.2831853) * 0.45
+     );
+ 
+-    vec3 boxSize = vec3(16.0);
+-    vec3 halfBox = vec3(8.0);
+-    vec3 rel = mod(aOffset + drift - (uBoxCenter - halfBox), boxSize) - halfBox;
++    vec3 boxSize = vec3(16.0) * uBoxScale;
++    vec3 halfBox = boxSize * 0.5;
++    vec3 rel = mod(aOffset * uBoxScale + drift - (uBoxCenter - halfBox), boxSize) - halfBox;
+     vec3 worldCenter = uBoxCenter + rel;
+ 
+     // Shade EXCLUSIVELY inside the active torch / backup spotlight cone
+@@ -125,9 +126,9 @@ const MARINE_SNOW_VERT = /* glsl */ `
+     float camDist = length(worldCenter - uCameraPos);
+     float fogArg = uFogDensity * camDist;
+     float fogFactor = exp(-(fogArg * fogArg));
+-    float nearFade = smoothstep(0.35, 1.10, camDist);
++    float nearFade = smoothstep(0.22 * uBoxScale + 0.13, 0.85 * uBoxScale + 0.25, camDist);
+     vec3 edgeDist = halfBox - abs(rel);
+-    float boxEdgeFade = smoothstep(0.0, 1.0, min(edgeDist.x, min(edgeDist.y, edgeDist.z)));
++    float boxEdgeFade = smoothstep(0.0, 1.0 * uBoxScale, min(edgeDist.x, min(edgeDist.y, edgeDist.z)));
+ 
+     // Subtle organic particulate sparkle/glint as motes tumble through the beam
+     float twinkle = pow(0.5 + 0.5 * sin(uTime * (2.2 + aSeed.x * 3.8) + aSeed.y * 6.2831853 + aSeed.z * 3.1), 4.0);
+@@ -222,6 +223,7 @@ export class AbyssSceneRig {
+   private readonly snowUniforms: {
+     uCameraPos: { value: THREE.Vector3 };
+     uBoxCenter: { value: THREE.Vector3 };
++    uBoxScale: { value: number };
+     uTime: { value: number };
+     uTorchPos: { value: THREE.Vector3 };
+     uTorchDir: { value: THREE.Vector3 };
+@@ -236,6 +238,7 @@ export class AbyssSceneRig {
+ 
+   public torchMode: TorchMode = 'high';
+   private lastPrimaryMode: 'high' | 'low' | 'off' = 'high';
++  private isRainMurkPreset = false;
+ 
+   // Read-only torch cone telemetry exported to SiltSystem (zero allocations)
+   public readonly activeTorchPos = new THREE.Vector3();
+@@ -350,6 +353,7 @@ export class AbyssSceneRig {
+     this.snowUniforms = {
+       uCameraPos: { value: new THREE.Vector3() },
+       uBoxCenter: { value: new THREE.Vector3() },
++      uBoxScale: { value: 1.0 },
+       uTime: { value: 0 },
+       uTorchPos: { value: new THREE.Vector3() },
+       uTorchDir: { value: new THREE.Vector3(0, 0, -1) },
+@@ -387,25 +391,53 @@ export class AbyssSceneRig {
+     this.setTorchMode('high');
+   }
+ 
++  /**
++   * Level 2 (Jiudan North) Rain-Runoff Murk preset (SPEC §8):
++   * FogExp2(0x070a08, 0.34) for ~2m visibility bubble, background clamped to 0x000000,
++   * brownish runoff silt marine snow, zero new lights.
++   */
++  public applyRainMurkPreset(scene: THREE.Scene): void {
++    this.isRainMurkPreset = true;
++    scene.background = new THREE.Color(0x000000);
++    scene.fog = new THREE.FogExp2(0x070a08, 0.34);
++
++    // Murky amber-brown turbidity cone & suspended brownish rain-runoff silt motes
++    this.torchConeUniforms.uFogDensity.value = 0.28;
++    this.torchConeUniforms.uColorNear.value.setHex(0xffe4ad);
++    this.torchConeUniforms.uColorFar.value.setHex(0x52452a);
++
++    this.snowUniforms.uFogDensity.value = 0.34;
++    this.snowUniforms.uBoxScale.value = 0.56;
++    this.snowUniforms.uSnowNearColor.value.setHex(0xcfb17b);
++    this.snowUniforms.uSnowFarColor.value.setHex(0x5c4a2e);
++
++    // Slightly warmer murky beam scatter on the existing diver SpotLight (no new lights)
++    this.torchLight.color.setHex(0xffebd0);
++    this.baseRimColor.setHex(0x8ea69a);
++    this.setTorchMode(this.torchMode);
++  }
++
+   public setTorchMode(mode: TorchMode): void {
+     this.torchMode = mode;
+     if (mode !== 'backup') {
+       this.lastPrimaryMode = mode;
+     }
+ 
++    const murkAngle = this.isRainMurkPreset ? 0.58 : BEAM_ANGLE;
++
+     switch (mode) {
+       case 'high':
+-        this.baseTorchIntensity = 1850;
+-        this.baseConeIntensity = 0.18;
+-        this.baseSnowIntensity = 1.95;
++        this.baseTorchIntensity = this.isRainMurkPreset ? 1050 : 1850;
++        this.baseConeIntensity = this.isRainMurkPreset ? 0.24 : 0.18;
++        this.baseSnowIntensity = this.isRainMurkPreset ? 1.55 : 1.95;
+         this.baseTorchSpill = 1.0;
+         this.baseSiltIntensity = 1.0;
+-        this.activeTorchCosAngle = Math.cos(BEAM_ANGLE);
++        this.activeTorchCosAngle = Math.cos(murkAngle);
+ 
+         this.torchLight.intensity = this.baseTorchIntensity;
+-        this.torchLight.distance = 48;
+-        this.torchLight.angle = BEAM_ANGLE;
+-        this.torchLight.penumbra = 0.78;
++        this.torchLight.distance = this.isRainMurkPreset ? 16 : 48;
++        this.torchLight.angle = murkAngle;
++        this.torchLight.penumbra = this.isRainMurkPreset ? 0.86 : 0.78;
+         this.backupLight.intensity = 0;
+ 
+         this.torchConeUniforms.uIntensity.value = this.baseConeIntensity;
+@@ -414,23 +446,23 @@ export class AbyssSceneRig {
+         this.rig.torchLensMaterial.emissiveIntensity = 3.5;
+         this.rig.backupLensMaterial.emissiveIntensity = 0.10;
+ 
+-        this.snowUniforms.uTorchCosOuter.value = Math.cos(BEAM_ANGLE * 0.92);
+-        this.snowUniforms.uTorchCosInner.value = Math.cos(BEAM_ANGLE * 0.42);
++        this.snowUniforms.uTorchCosOuter.value = Math.cos(murkAngle * 0.94);
++        this.snowUniforms.uTorchCosInner.value = Math.cos(murkAngle * 0.42);
+         this.snowUniforms.uTorchIntensity.value = this.baseSnowIntensity;
+-        this.snowUniforms.uTorchRange.value = 34.0;
++        this.snowUniforms.uTorchRange.value = this.isRainMurkPreset ? 12.0 : 34.0;
+         break;
+ 
+       case 'low': {
+-        const lowAngle = BEAM_ANGLE * 0.84;
+-        this.baseTorchIntensity = 360;
+-        this.baseConeIntensity = 0.055;
++        const lowAngle = murkAngle * 0.84;
++        this.baseTorchIntensity = this.isRainMurkPreset ? 280 : 360;
++        this.baseConeIntensity = this.isRainMurkPreset ? 0.08 : 0.055;
+         this.baseSnowIntensity = 0.60;
+         this.baseTorchSpill = 0.32;
+         this.baseSiltIntensity = 0.42;
+         this.activeTorchCosAngle = Math.cos(lowAngle);
+ 
+         this.torchLight.intensity = this.baseTorchIntensity;
+-        this.torchLight.distance = 26;
++        this.torchLight.distance = this.isRainMurkPreset ? 12 : 26;
+         this.torchLight.angle = lowAngle;
+         this.torchLight.penumbra = 0.90;
+         this.backupLight.intensity = 0;
+@@ -444,7 +476,7 @@ export class AbyssSceneRig {
+         this.snowUniforms.uTorchCosOuter.value = Math.cos(lowAngle);
+         this.snowUniforms.uTorchCosInner.value = Math.cos(lowAngle * 0.48);
+         this.snowUniforms.uTorchIntensity.value = this.baseSnowIntensity;
+-        this.snowUniforms.uTorchRange.value = 22.0;
++        this.snowUniforms.uTorchRange.value = this.isRainMurkPreset ? 9.0 : 22.0;
+         break;
+       }
+ 
+@@ -540,9 +572,10 @@ export class AbyssSceneRig {
+     this.snowUniforms.uTime.value = elapsedSec;
+     this.snowUniforms.uCameraPos.value.copy(camera.position);
+     camera.getWorldDirection(this.camForward);
++    const snowForwardOffset = this.isRainMurkPreset ? 2.4 : 7.2;
+     this.snowUniforms.uBoxCenter.value
+       .copy(camera.position)
+-      .addScaledVector(this.camForward, 7.2);
++      .addScaledVector(this.camForward, snowForwardOffset);
+ 
+     const activeMount =
+       this.torchMode === 'backup' ? this.rig.backupLightMount : this.rig.torchMount;
+diff --git a/src/rendering/SiltSystem.ts b/src/rendering/SiltSystem.ts
+index 22f99c8..469b7b6 100644
+--- a/src/rendering/SiltSystem.ts
++++ b/src/rendering/SiltSystem.ts
+@@ -369,6 +369,10 @@ export class SiltSystem {
+     return this.rngState / 4294967295;
+   }
+ 
++  public setFogDensity(density: number): void {
++    this.uniforms.uFogDensity.value = density;
++  }
++
+   public setSceneDepthTexture(
+     depthTex: THREE.DepthTexture | null,
+     widthPx: number,
+diff --git a/src/types.ts b/src/types.ts
+index 54f7ac0..ad94c33 100644
+--- a/src/types.ts
++++ b/src/types.ts
+@@ -71,6 +71,21 @@ export interface PhysiologyOverrides {
+   alive?: boolean;
+ }
+ 
++export type M4BeatId =
++  | 'murk'
++  | 'snapped'
++  | 'tow'
++  | 'drift'
++  | 'debriefB'
++  | 'blackoutA';
++
++export type TaoState =
++  | 'descending'
++  | 'trapped_neck_signal'
++  | 'towed'
++  | 'drifting_limp'
++  | 'gone';
++
+ export interface BtlDebugState {
+   position: { x: number; y: number; z: number };
+   cameraMode: CameraMode;
+@@ -91,6 +106,17 @@ export interface BtlDebugState {
+   dcsDamage: number;
+   siltCount: number;
+   alive: boolean;
++  // Milestone 4 — Level 2 (Jiudan North) telemetry
++  level?: number;
++  m4Beat?: string;
++  ropeSnapped?: boolean;
++  taoState?: TaoState;
++  gasMix?: GasMix['name'];
++  holdingRope?: boolean;
++  wallSearching?: boolean;
++  towingTao?: boolean;
++  endingBranch?: 'none' | 'A' | 'B';
++  debriefVisible?: boolean;
+ }
+ 
+ export interface BtlDebugApi {
+@@ -106,4 +132,5 @@ export interface BtlDebugApi {
+   isRedStrobeOn?(): boolean;
+   isWristDecoLedOn?(): boolean;
+   getBubbleCount?(): number;
++  m4Beat?(beat: M4BeatId): void;
+ }
