@@ -205,17 +205,24 @@ export class ThirdPersonCamera {
     this.pointerLocked = document.pointerLockElement === this.domElement;
   }
 
-  private handleMouseMove(e: MouseEvent): void {
-    if (!this.pointerLocked) return;
-
-    this.yaw -= e.movementX * this.mouseSensitivity;
+  public applyLookDelta(
+    deltaX: number,
+    deltaY: number,
+    sensitivity = this.mouseSensitivity
+  ): void {
+    this.yaw -= deltaX * sensitivity;
     if (this.forcePitch === null) {
       this.pitch = THREE.MathUtils.clamp(
-        this.pitch - e.movementY * this.mouseSensitivity,
+        this.pitch - deltaY * sensitivity,
         MIN_PITCH,
         MAX_PITCH
       );
     }
+  }
+
+  private handleMouseMove(e: MouseEvent): void {
+    if (!this.pointerLocked) return;
+    this.applyLookDelta(e.movementX, e.movementY, this.mouseSensitivity);
   }
 
   public getAimDirection(target: THREE.Vector3): THREE.Vector3 {

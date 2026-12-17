@@ -97,8 +97,12 @@ function ensureDebriefStyles(): void {
       background: #000000;
       color: #cfd6d2;
       font-family: ui-monospace, 'SFMono-Regular', Menlo, Monaco, Consolas, 'Liberation Mono', monospace;
-      padding: 2rem;
+      padding: max(1.25rem, env(safe-area-inset-top))
+        max(1.25rem, env(safe-area-inset-right))
+        max(1.25rem, env(safe-area-inset-bottom))
+        max(1.25rem, env(safe-area-inset-left));
       overflow-y: auto;
+      touch-action: pan-y;
     }
     #btl-clinical-debrief.visible {
       display: flex;
@@ -348,6 +352,7 @@ export class ClinicalDebrief {
 
   public show(data: ClinicalDebriefData): void {
     this.visible = true;
+    document.body.classList.add('btl-debrief-open');
 
     if (document.pointerLockElement && document.exitPointerLock) {
       try {
@@ -608,6 +613,7 @@ export class ClinicalDebrief {
   public hide(): void {
     this.visible = false;
     this.rootEl.classList.remove('visible');
+    document.body.classList.remove('btl-debrief-open');
   }
 
   private triggerRestart(): void {
@@ -620,6 +626,7 @@ export class ClinicalDebrief {
 
   public dispose(): void {
     window.removeEventListener('keydown', this.boundKeyDown);
+    document.body.classList.remove('btl-debrief-open');
     this.rootEl.remove();
   }
 }

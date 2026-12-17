@@ -2,7 +2,10 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover"
+    />
     <meta
       name="description"
       content="BELOW THE LINE — Deep cave-diving survival across three historical descents: The Shaft (1973), Jiudan North (2014), and Cenote Zacatón (1994)."
@@ -28,11 +31,15 @@
         width: 100%;
         height: 100%;
         overflow: hidden;
+        overscroll-behavior: none;
+        touch-action: none;
         background-color: #000000;
         color: #d4d8d6;
         font-family: ui-monospace, 'SFMono-Regular', Menlo, Monaco, Consolas, 'Liberation Mono', monospace;
         user-select: none;
         -webkit-user-select: none;
+        -webkit-touch-callout: none;
+        -webkit-tap-highlight-color: transparent;
       }
 
       #app-canvas {
@@ -40,6 +47,7 @@
         width: 100vw;
         height: 100vh;
         background-color: #000000;
+        touch-action: none;
       }
 
       #start-overlay {
@@ -49,9 +57,14 @@
         flex-direction: column;
         align-items: center;
         justify-content: center;
-        padding: 2rem 1.5rem;
+        padding: max(1.25rem, env(safe-area-inset-top))
+          max(1.25rem, env(safe-area-inset-right))
+          max(1.25rem, env(safe-area-inset-bottom))
+          max(1.25rem, env(safe-area-inset-left));
         background: radial-gradient(circle at 50% 24%, rgba(11, 22, 26, 0.78) 0%, rgba(0, 0, 0, 0.96) 68%, #000000 100%);
         z-index: 10;
+        overflow-y: auto;
+        touch-action: pan-y;
         transition: opacity 0.55s ease;
       }
 
@@ -89,6 +102,7 @@
         padding-left: 0.28em;
         text-transform: uppercase;
         color: #8ea5a0;
+        text-align: center;
       }
 
       #direct-start-prompt p.cta {
@@ -105,7 +119,7 @@
         flex-direction: column;
         align-items: center;
         width: min(560px, 100%);
-        gap: 2rem;
+        gap: clamp(1rem, 3vh, 2rem);
       }
 
       #dive-select-menu.active {
@@ -116,19 +130,19 @@
         text-align: center;
         display: flex;
         flex-direction: column;
-        gap: 0.7rem;
+        gap: 0.55rem;
       }
 
       .btl-header h1 {
-        font-size: clamp(1.5rem, 3.6vw, 2.35rem);
+        font-size: clamp(1.35rem, 3.6vw, 2.35rem);
         font-weight: 400;
-        letter-spacing: 0.44em;
-        padding-left: 0.44em;
+        letter-spacing: 0.42em;
+        padding-left: 0.42em;
         color: #e4e9e7;
       }
 
       .btl-header p {
-        font-size: 0.74rem;
+        font-size: 0.72rem;
         letter-spacing: 0.22em;
         padding-left: 0.22em;
         text-transform: uppercase;
@@ -148,20 +162,21 @@
         background: transparent;
         border: none;
         border-bottom: 1px solid #1b2422;
-        padding: 1.05rem 0.9rem;
+        padding: clamp(0.72rem, 2vh, 1.05rem) 0.85rem;
         text-align: left;
         color: #cfd8d4;
         font-family: inherit;
         cursor: pointer;
         display: grid;
-        grid-template-columns: 2.6rem 1fr auto;
+        grid-template-columns: 2.3rem 1fr auto;
         align-items: baseline;
-        gap: 0.9rem;
+        gap: 0.85rem;
         transition: background-color 0.18s ease, border-color 0.18s ease, color 0.18s ease;
       }
 
       .btl-dive-btn:hover,
-      .btl-dive-btn:focus-visible {
+      .btl-dive-btn:focus-visible,
+      .btl-dive-btn:active {
         outline: none;
         background-color: rgba(24, 42, 46, 0.36);
         border-bottom-color: #36504d;
@@ -174,7 +189,7 @@
       }
 
       .btl-dive-num {
-        font-size: 0.76rem;
+        font-size: 0.74rem;
         letter-spacing: 0.16em;
         color: #5b7370;
       }
@@ -182,24 +197,24 @@
       .btl-dive-main {
         display: flex;
         flex-direction: column;
-        gap: 0.28rem;
+        gap: 0.24rem;
       }
 
       .btl-dive-title {
-        font-size: 0.98rem;
-        letter-spacing: 0.22em;
+        font-size: 0.96rem;
+        letter-spacing: 0.2em;
         text-transform: uppercase;
         color: #e4ebe8;
       }
 
       .btl-dive-meta {
-        font-size: 0.72rem;
-        letter-spacing: 0.1em;
+        font-size: 0.7rem;
+        letter-spacing: 0.08em;
         color: #748480;
       }
 
       .btl-dive-depth {
-        font-size: 0.76rem;
+        font-size: 0.74rem;
         letter-spacing: 0.14em;
         color: #8aa39f;
         white-space: nowrap;
@@ -210,17 +225,17 @@
         display: flex;
         flex-direction: column;
         align-items: center;
-        gap: 1.15rem;
+        gap: 0.9rem;
       }
 
       .btl-sandbox-btn {
         appearance: none;
         background: transparent;
         border: 1px solid #1e2826;
-        padding: 0.52rem 1.05rem;
+        padding: 0.5rem 1rem;
         color: #6b7b78;
         font-family: inherit;
-        font-size: 0.7rem;
+        font-size: 0.68rem;
         letter-spacing: 0.2em;
         text-transform: uppercase;
         cursor: pointer;
@@ -228,19 +243,33 @@
       }
 
       .btl-sandbox-btn:hover,
-      .btl-sandbox-btn:focus-visible {
+      .btl-sandbox-btn:focus-visible,
+      .btl-sandbox-btn:active {
         outline: none;
         border-color: #46605c;
         color: #c7d4d0;
       }
 
       .btl-controls-hint {
-        font-size: 0.66rem;
-        line-height: 1.75;
-        letter-spacing: 0.11em;
+        font-size: 0.65rem;
+        line-height: 1.7;
+        letter-spacing: 0.1em;
         text-align: center;
         color: #4b5956;
         max-width: 500px;
+      }
+
+      .btl-hint-touch {
+        display: none;
+      }
+
+      @media (pointer: coarse) {
+        .btl-hint-desktop {
+          display: none;
+        }
+        .btl-hint-touch {
+          display: inline;
+        }
       }
 
       #dive-loading-status {
@@ -250,15 +279,237 @@
         text-transform: lowercase;
         color: #7fa2a0;
       }
+
+      /* =====================================================================
+         Mobile / iPhone Touch Controls (mounted ONLY on touch / ?touch=1)
+         ===================================================================== */
+      #touch-controls-root {
+        position: fixed;
+        inset: 0;
+        z-index: 6;
+        pointer-events: none;
+        touch-action: none;
+        opacity: 0;
+        visibility: hidden;
+        transition: opacity 0.28s ease, visibility 0.28s ease;
+      }
+
+      #touch-controls-root.is-visible {
+        opacity: 1;
+        visibility: visible;
+      }
+
+      body.btl-debrief-open #touch-controls-root {
+        opacity: 0 !important;
+        visibility: hidden !important;
+        pointer-events: none !important;
+      }
+
+      /* Floating left stick */
+      .btl-stick-base {
+        position: fixed;
+        top: 0;
+        left: 0;
+        width: 108px;
+        height: 108px;
+        border-radius: 50%;
+        background: rgba(7, 14, 16, 0.34);
+        border: 1px solid rgba(164, 198, 192, 0.26);
+        box-shadow: inset 0 0 18px rgba(0, 0, 0, 0.45);
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        opacity: 0;
+        pointer-events: none;
+        will-change: transform, opacity;
+        transition: opacity 0.14s ease, border-color 0.12s ease;
+      }
+
+      .btl-stick-base.is-active {
+        opacity: 1;
+      }
+
+      .btl-stick-base.is-sprint {
+        border-color: rgba(232, 134, 96, 0.56);
+        background: rgba(26, 14, 12, 0.38);
+      }
+
+      .btl-stick-nub {
+        width: 42px;
+        height: 42px;
+        border-radius: 50%;
+        background: rgba(188, 218, 212, 0.22);
+        border: 1px solid rgba(206, 234, 228, 0.44);
+        box-shadow: 0 2px 10px rgba(0, 0, 0, 0.45);
+        will-change: transform;
+      }
+
+      .btl-stick-base.is-sprint .btl-stick-nub {
+        background: rgba(236, 142, 102, 0.32);
+        border-color: rgba(248, 168, 132, 0.68);
+      }
+
+      /* Bottom-right dark-glass compact control dock */
+      .btl-touch-dock {
+        position: fixed;
+        right: max(14px, env(safe-area-inset-right));
+        bottom: max(14px, env(safe-area-inset-bottom));
+        display: flex;
+        flex-direction: column;
+        align-items: flex-end;
+        gap: 9px;
+        pointer-events: none;
+        touch-action: none;
+      }
+
+      .btl-touch-gas-row {
+        display: flex;
+        align-items: center;
+        gap: 5px;
+        padding: 3px 5px 3px 8px;
+        border-radius: 999px;
+        background: rgba(6, 12, 14, 0.46);
+        border: 1px solid rgba(152, 186, 180, 0.18);
+        backdrop-filter: blur(6px);
+        -webkit-backdrop-filter: blur(6px);
+        pointer-events: auto;
+      }
+
+      .btl-touch-gas-tag {
+        font-size: 9px;
+        letter-spacing: 0.14em;
+        color: rgba(154, 186, 180, 0.65);
+        margin-right: 2px;
+      }
+
+      .btl-touch-util-row {
+        display: flex;
+        align-items: center;
+        gap: 7px;
+      }
+
+      .btl-touch-primary-grid {
+        display: flex;
+        align-items: flex-end;
+        gap: 10px;
+      }
+
+      .btl-touch-col {
+        display: flex;
+        flex-direction: column;
+        gap: 9px;
+      }
+
+      .btl-touch-bcd-stack {
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+      }
+
+      .btl-touch-btn {
+        appearance: none;
+        pointer-events: auto;
+        touch-action: none;
+        font-family: inherit;
+        font-size: 10px;
+        font-weight: 500;
+        letter-spacing: 0.12em;
+        color: rgba(214, 232, 228, 0.78);
+        background: rgba(6, 13, 15, 0.44);
+        border: 1px solid rgba(156, 190, 184, 0.22);
+        backdrop-filter: blur(6px);
+        -webkit-backdrop-filter: blur(6px);
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        cursor: pointer;
+        transition: background-color 0.1s ease, border-color 0.1s ease, color 0.1s ease, transform 0.08s ease;
+      }
+
+      .btl-touch-btn.is-pressed {
+        background: rgba(34, 68, 72, 0.62);
+        border-color: rgba(190, 234, 226, 0.56);
+        color: #f0f8f6;
+        transform: scale(0.95);
+      }
+
+      .btl-touch-btn.is-active {
+        background: rgba(26, 58, 60, 0.58);
+        border-color: rgba(132, 214, 196, 0.56);
+        color: #dff7f0;
+      }
+
+      .btl-touch-pill {
+        height: 34px;
+        padding: 0 12px;
+        border-radius: 999px;
+      }
+
+      .btl-touch-micro {
+        height: 34px;
+        padding: 0 9px;
+        border-radius: 999px;
+        font-size: 9px;
+        color: rgba(182, 206, 202, 0.72);
+      }
+
+      .btl-touch-gas-btn {
+        width: 28px;
+        height: 26px;
+        border-radius: 999px;
+        font-size: 10px;
+        background: rgba(12, 22, 24, 0.36);
+        border-color: rgba(150, 184, 178, 0.18);
+      }
+
+      .btl-touch-circle {
+        width: 50px;
+        height: 50px;
+        border-radius: 50%;
+      }
+
+      .btl-touch-act {
+        width: 54px;
+        height: 54px;
+        border-color: rgba(174, 212, 204, 0.32);
+      }
+
+      .btl-touch-bcd {
+        width: 48px;
+        height: 46px;
+        border-radius: 16px;
+      }
+
+      @media (max-height: 450px) {
+        .btl-touch-dock {
+          gap: 6px;
+        }
+        .btl-touch-circle {
+          width: 44px;
+          height: 44px;
+        }
+        .btl-touch-act {
+          width: 48px;
+          height: 48px;
+        }
+        .btl-touch-bcd {
+          width: 44px;
+          height: 40px;
+        }
+        .btl-touch-pill,
+        .btl-touch-micro {
+          height: 30px;
+        }
+      }
     </style>
   </head>
   <body>
     <canvas id="app-canvas"></canvas>
     <div id="start-overlay" aria-label="BELOW THE LINE">
-      <div id="direct-start-prompt" role="button" tabindex="0" aria-label="Click to dive">
+      <div id="direct-start-prompt" role="button" tabindex="0" aria-label="Tap or click to dive">
         <h1>BELOW THE LINE</h1>
         <div id="direct-start-level"></div>
-        <p class="cta">click to dive</p>
+        <p class="cta" id="direct-start-cta">click to dive</p>
       </div>
 
       <div id="dive-select-menu" aria-label="Select dive">
@@ -302,7 +553,12 @@
           </button>
           <div id="dive-loading-status" aria-live="polite"></div>
           <div class="btl-controls-hint">
-            WASD swim · SHIFT flutter · C calm breath · SPACE / CTRL bcd · Q wrist gauge · F / B torch · E interact · 1 / 2 / 3 gas
+            <span class="btl-hint-desktop">
+              WASD swim · SHIFT flutter · C calm breath · SPACE / CTRL bcd · Q wrist gauge · F / B torch · E interact · 1 / 2 / 3 gas
+            </span>
+            <span class="btl-hint-touch">
+              LEFT DRAG swim · RIGHT DRAG look · UP / DN bcd · WRIST gauge · LIGHT / BKP torch · CALM breath · ACT interact
+            </span>
           </div>
         </div>
       </div>

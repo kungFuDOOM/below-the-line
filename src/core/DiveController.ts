@@ -63,6 +63,16 @@ export class DiveController {
   // Optional gas burn multiplier (e.g. 2.0 during Level 2 buddy air-share tow)
   public gasBurnMultiplier = 1.0;
 
+  // Touch input state (zero per-frame allocations; inert on desktop)
+  private touchMoveForward = 0;
+  private touchMoveRight = 0;
+  private touchSprint = false;
+  private touchBcdInflate = false;
+  private touchBcdDeflate = false;
+  private touchCalmHeld = false;
+  private touchWristZoom = false;
+  private touchInteractHeld = false;
+
   private onCycleTorchCb: (() => void) | null = null;
   private onToggleBackupCb: (() => void) | null = null;
   private onGasSlotCb: ((slot: 1 | 2 | 3) => void) | null = null;
@@ -121,7 +131,8 @@ export class DiveController {
 
   public setForceWristZoom(force: boolean): void {
     this.forceWristZoom = force;
-    this.wristZoomHeld = force || this.keysDown.has('Tab') || this.keysDown.has('KeyQ');
+    this.wristZoomHeld =
+      force || this.touchWristZoom || this.keysDown.has('Tab') || this.keysDown.has('KeyQ');
   }
 
   public setPsi(psi: number): void {
@@ -170,7 +181,68 @@ export class DiveController {
   }
 
   public isInteractHeld(): boolean {
-    return this.keysDown.has('KeyE');
+    return this.keysDown.has('KeyE') || this.touchInteractHeld;
+  }
+
+  public isTouchInteractHeld(): boolean {
+    return this.touchInteractHeld;
+  }
+
+  public setTouchMove(forward: number, right: number, sprint: boolean): void {
+    this.touchMoveForward = THREE.MathUtils.clamp(forward, -1, 1);
+    this.touchMoveRight = THREE.MathUtils.clamp(right, -1, 1);
+    this.touchSprint = sprint;
+  }
+
+  public triggerTouchPanicFlick(): void {
+    this.rapidTapPanicTimer = Math.max(this.rapidTapPanicTimer, 1.25);
+  }
+
+  public setTouchBcd(inflate: boolean, deflate: boolean): void {
+    this.touchBcdInflate = inflate;
+    this.touchBcdDeflate = deflate;
+  }
+
+  public setTouchCalm(held: boolean): void {
+    this.touchCalmHeld = held;
+  }
+
+  public setTouchWristZoom(active: boolean): void {
+    this.touchWristZoom = active;
+    this.wristZoomHeld =
+      this.forceWristZoom ||
+      this.touchWristZoom ||
+      this.keysDown.has('Tab') ||
+      this.keysDown.has('KeyQ');
+  }
+
+  public setTouchInteractHeld(held: boolean): void {
+    if (held && !this.touchInteractHeld) {
+      this.onInteractCb?.();
+    }
+    this.touchInteractHeld = held;
+  }
+
+  public triggerCycleTorch(): void {
+    this.onCycleTorchCb?.();
+  }
+
+  public triggerToggleBackup(): void {
+    this.onToggleBackupCb?.();
+  }
+
+  public triggerGasSlot(slot: 1 | 2 | 3): void {
+    this.onGasSlotCb?.(slot);
+  }
+
+  public clearTouchInputs(): void {
+    this.touchMoveForward = 0;
+    this.touchMoveRight = 0;
+    this.touchSprint = false;
+    this.touchBcdInflate = false;
+    this.touchBcdDeflate = false;
+    this.touchCalmHeld = false;
+    this.touchInteractHeld = false;
   }
 
   public isKeyDown(code: string): boolean {
@@ -229,6 +301,7 @@ export class DiveController {
 
   private handleBlur(): void {
     this.keysDown.clear();
+    this.clearTouchInputs();
   }
 
   public dispose(): void {
@@ -248,7 +321,10 @@ export class DiveController {
 
     // Update WristZoom input state
     this.wristZoomHeld =
-      this.forceWristZoom || this.keysDown.has('Tab') || this.keysDown.has('KeyQ');
+      this.forceWristZoom ||
+      this.touchWristZoom ||
+      this.keysDown.has('Tab') ||
+      this.keysDown.has('KeyQ');
 
     // Prune rapid-tap panic window
     if (this.rapidTapPanicTimer > 0) {
@@ -260,12 +336,14 @@ export class DiveController {
     const ambientAta = 1.0 + depthFt / 33.0;
     const isLimp = this.physiologySim.isLimp;
 
-    // BCD inflate (Space) / deflate (Ctrl) — disabled when limp/unconscious
+    // BCD inflate (Space / touch UP) / deflate (Ctrl / touch DN) — disabled when limp/unconscious
     this.isInflatingBcd = false;
     if (!isLimp) {
-      const inflateHeld = this.keysDown.has('Space');
+      const inflateHeld = this.keysDown.has('Space') || this.touchBcdInflate;
       const deflateHeld =
-        this.keysDown.has('ControlLeft') || this.keysDown.has('ControlRight');
+        this.keysDown.has('ControlLeft') ||
+        this.keysDown.has('ControlRight') ||
+        this.touchBcdDeflate;
 
       if (inflateHeld && !deflateHeld && this.tank.psi > 0) {
         // Scuba power inflator injects ambient-pressure air from the tank
@@ -279,7 +357,7 @@ export class DiveController {
     }
     this.bcdAirVolume = Math.max(0.0, Math.min(60.0, this.bcdAirVolume));
 
-    // Read directional swim input
+    // Read directional swim input (keyboard digital + optional analog touch stick)
     let rawFwd = 0;
     let rawRight = 0;
     if (!isLimp) {
@@ -287,14 +365,14 @@ export class DiveController {
       const s = this.keysDown.has('KeyS') ? 1 : 0;
       const d = this.keysDown.has('KeyD') ? 1 : 0;
       const a = this.keysDown.has('KeyA') ? 1 : 0;
-      rawFwd = w - s;
-      rawRight = d - a;
+      rawFwd = THREE.MathUtils.clamp(w - s + this.touchMoveForward, -1, 1);
+      rawRight = THREE.MathUtils.clamp(d - a + this.touchMoveRight, -1, 1);
     }
 
-    const wantsMove = rawFwd !== 0 || rawRight !== 0;
+    const wantsMove = Math.abs(rawFwd) > 1e-4 || Math.abs(rawRight) > 1e-4;
 
-    // Hold C while still = calm breathing: stops kicks and lowers BPM, CO2 & panic
-    const calmKeyHeld = !isLimp && this.keysDown.has('KeyC');
+    // Hold C (or touch CALM) while still = calm breathing: stops kicks and lowers BPM, CO2 & panic
+    const calmKeyHeld = !isLimp && (this.keysDown.has('KeyC') || this.touchCalmHeld);
     const currentSpeed = this.velocity.length();
     this.isCalmBreathing = calmKeyHeld && (!wantsMove || currentSpeed < 0.75);
 
@@ -325,9 +403,11 @@ export class DiveController {
     this.isMoving = Math.abs(fwd) > 0.04 || Math.abs(right) > 0.04;
 
     const shiftHeld =
-      this.keysDown.has('ShiftLeft') || this.keysDown.has('ShiftRight');
+      this.keysDown.has('ShiftLeft') ||
+      this.keysDown.has('ShiftRight') ||
+      this.touchSprint;
 
-    // Panic flutter-kick triggered by Shift+move or rapid tapping (>=3 downs in 0.6s)
+    // Panic flutter-kick triggered by Shift/full-push sprint + move or rapid tapping/flicks
     this.isPanicKicking =
       !isLimp &&
       !this.isCalmBreathing &&

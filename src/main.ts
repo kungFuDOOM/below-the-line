@@ -25,6 +25,7 @@ import {
   type PostProcessUniformValues,
 } from './rendering/PostProcessPipeline';
 import { ProceduralDiveAudio } from './audio/ProceduralDiveAudio';
+import { TouchControls } from './ui/TouchControls';
 
 declare global {
   interface Window {
@@ -74,17 +75,21 @@ function parseRequestedLevel(params: URLSearchParams): LevelSelection | null {
   return null;
 }
 
+function isCoarsePointerDevice(): boolean {
+  return typeof window.matchMedia === 'function' && window.matchMedia('(pointer: coarse)').matches;
+}
+
 function requestCanvasPointerLock(canvas: HTMLCanvasElement): void {
-  if (document.pointerLockElement !== canvas && canvas.requestPointerLock) {
+  if (document.pointerLockElement !== canvas && typeof canvas.requestPointerLock === 'function') {
     try {
       const res = canvas.requestPointerLock() as unknown as Promise<void> | undefined;
       if (res && typeof res.catch === 'function') {
         res.catch(() => {
-          // Ignore pointer lock rejection in headless/automated browsers
+          // Ignore pointer lock rejection in headless/mobile browsers
         });
       }
     } catch {
-      // Ignore pointer lock errors when unavailable
+      // Ignore pointer lock errors when unavailable (e.g. iOS Safari)
     }
   }
 }
@@ -95,12 +100,17 @@ async function launchLevel(
   startOverlay: HTMLDivElement | null,
   directPrompt: HTMLDivElement | null,
   directLevelLabel: HTMLDivElement | null,
+  directStartCta: HTMLParagraphElement | null,
   params: URLSearchParams,
   preUnlockedAudio: ProceduralDiveAudio | null,
-  launchedFromMenu: boolean
+  launchedFromMenu: boolean,
+  initialTouchActive: boolean
 ): Promise<void> {
   const forceWrist = params.get('wrist') === '1';
   const forceLookDown = params.get('look') === 'down';
+  const forceTouchParam = params.get('touch') === '1';
+
+  let touchModeActive = initialTouchActive || forceTouchParam || isCoarsePointerDevice();
 
   // Start fetching/parsing the rigged diver GLB immediately; the render loop starts once it resolves
   const rigPromise = DiverRig.load();
@@ -172,18 +182,57 @@ async function launchLevel(
   const tpCamera = new ThirdPersonCamera(camera, canvas);
   const audio = preUnlockedAudio ?? new ProceduralDiveAudio();
 
-  // --- Overlay Dismissal & Pointer Lock ---
+  // --- Touch Controls (mounted ONLY on touch devices, ?touch=1, or first touchstart) ---
+  let touchControls: TouchControls | null = null;
   let started = launchedFromMenu;
 
+  const ensureTouchControls = (): TouchControls => {
+    touchModeActive = true;
+    if (!touchControls) {
+      touchControls = new TouchControls({
+        canvas,
+        controller,
+        tpCamera,
+        levelId,
+        allowMouseSimulation: forceTouchParam,
+        onUnlockAudio: () => audio.unlock(),
+      });
+      touchControls.setVisible(started);
+    }
+    return touchControls;
+  };
+
+  if (touchModeActive) {
+    ensureTouchControls();
+  } else {
+    // Lazy activation on first real touchstart — zero DOM created on pure desktop
+    window.addEventListener(
+      'touchstart',
+      () => {
+        ensureTouchControls();
+      },
+      { passive: true, once: true }
+    );
+  }
+
+  // --- Overlay Dismissal & Pointer Lock (desktop only) ---
   const dismissStartOverlay = (): void => {
     started = true;
     if (startOverlay) {
       startOverlay.style.display = 'none';
       startOverlay.classList.add('hidden');
     }
+    touchControls?.setVisible(true);
   };
 
   const startDive = (): void => {
+    if (started) {
+      audio.unlock();
+      if (!touchModeActive) {
+        requestCanvasPointerLock(canvas);
+      }
+      return;
+    }
     started = true;
     if (startOverlay) {
       startOverlay.classList.add('hidden');
@@ -194,7 +243,10 @@ async function launchLevel(
       }, 600);
     }
     audio.unlock();
-    requestCanvasPointerLock(canvas);
+    touchControls?.setVisible(true);
+    if (!touchModeActive) {
+      requestCanvasPointerLock(canvas);
+    }
   };
 
   if (startOverlay) {
@@ -204,7 +256,18 @@ async function launchLevel(
       if (directLevelLabel) {
         directLevelLabel.textContent = LEVEL_SUBTITLES[levelId];
       }
+      if (directStartCta && touchModeActive) {
+        directStartCta.textContent = 'tap to dive';
+      }
       directPrompt.classList.add('active');
+      directPrompt.addEventListener(
+        'touchstart',
+        () => {
+          ensureTouchControls();
+          audio.unlock();
+        },
+        { passive: true }
+      );
       directPrompt.addEventListener('click', startDive);
       directPrompt.addEventListener('keydown', (e) => {
         if (e.code === 'Enter' || e.code === 'Space') {
@@ -215,14 +278,16 @@ async function launchLevel(
     }
   }
 
-  // Allow re-locking pointer when clicking canvas after Escape
+  // Allow re-locking pointer when clicking canvas after Escape (desktop only)
   canvas.addEventListener('click', () => {
     if (!started) {
       startDive();
       return;
     }
     audio.unlock();
-    requestCanvasPointerLock(canvas);
+    if (!touchModeActive) {
+      requestCanvasPointerLock(canvas);
+    }
   });
 
   // --- Sculpted rigged diver model: awaited before the first frame renders ---
@@ -568,6 +633,7 @@ async function launchLevel(
           },
           setGas(slot: 1 | 2 | 3): void {
             level3?.handleGasSwitch(slot);
+            touchControls?.setActiveGasSlot(slot);
             syncDebugState();
           },
           setValveOpen(open: boolean): void {
@@ -779,6 +845,7 @@ async function bootstrap(): Promise<void> {
   const startOverlay = document.getElementById('start-overlay') as HTMLDivElement | null;
   const directPrompt = document.getElementById('direct-start-prompt') as HTMLDivElement | null;
   const directLevelLabel = document.getElementById('direct-start-level') as HTMLDivElement | null;
+  const directStartCta = document.getElementById('direct-start-cta') as HTMLParagraphElement | null;
   const diveSelectMenu = document.getElementById('dive-select-menu') as HTMLDivElement | null;
   const loadingStatus = document.getElementById('dive-loading-status') as HTMLDivElement | null;
 
@@ -787,6 +854,20 @@ async function bootstrap(): Promise<void> {
   }
 
   const params = new URLSearchParams(window.location.search);
+  const forceTouchParam = params.get('touch') === '1';
+  let touchDetectedBeforeLaunch = forceTouchParam || isCoarsePointerDevice();
+
+  // Track if a touch event occurs on the dive-select screen before launching
+  if (!touchDetectedBeforeLaunch) {
+    window.addEventListener(
+      'touchstart',
+      () => {
+        touchDetectedBeforeLaunch = true;
+      },
+      { passive: true, once: true }
+    );
+  }
+
   const requestedLevel = parseRequestedLevel(params);
 
   // Direct query-param routing (?level=1|2|3|0, ?sandbox=1, ?wrist=1, ?look=down)
@@ -797,9 +878,11 @@ async function bootstrap(): Promise<void> {
       startOverlay,
       directPrompt,
       directLevelLabel,
+      directStartCta,
       params,
       null,
-      false
+      false,
+      touchDetectedBeforeLaunch
     );
     return;
   }
@@ -811,8 +894,18 @@ async function bootstrap(): Promise<void> {
   });
 
   if (!diveSelectMenu) {
-    // Fallback to Level 1 if DOM menu was omitted
-    await launchLevel(1, canvas, startOverlay, directPrompt, directLevelLabel, params, null, false);
+    await launchLevel(
+      1,
+      canvas,
+      startOverlay,
+      directPrompt,
+      directLevelLabel,
+      directStartCta,
+      params,
+      null,
+      false,
+      touchDetectedBeforeLaunch
+    );
     return;
   }
 
@@ -821,7 +914,10 @@ async function bootstrap(): Promise<void> {
     diveSelectMenu.querySelectorAll<HTMLButtonElement>('button[data-level]')
   );
 
+  // Pre-create audio object so touchstart/click on iOS Safari unlocks synchronously inside the gesture
+  const menuAudio = new ProceduralDiveAudio();
   let launching = false;
+
   const onSelectDive = (levelId: LevelSelection): void => {
     if (launching) return;
     launching = true;
@@ -833,16 +929,20 @@ async function bootstrap(): Promise<void> {
       loadingStatus.textContent = 'descending...';
     }
 
-    // Unlock audio and request pointer lock synchronously inside the user gesture
-    const unlockedAudio = new ProceduralDiveAudio();
-    unlockedAudio.unlock();
-    requestCanvasPointerLock(canvas);
+    // Unlock Web Audio synchronously inside the user gesture (safe on iOS Safari)
+    menuAudio.unlock();
 
-    // Sync URL query param so [ R ] RESTART DIVE reloads the chosen dive cleanly
+    // Only request Pointer Lock on non-touch desktop sessions
+    if (!touchDetectedBeforeLaunch) {
+      requestCanvasPointerLock(canvas);
+    }
+
+    // Sync URL query param so [ R ] RESTART DIVE reloads the chosen dive (preserving ?touch=1 if set)
+    const querySuffix = forceTouchParam ? '&touch=1' : '';
     const nextUrl =
       levelId === 0
-        ? `${window.location.pathname}?sandbox=1`
-        : `${window.location.pathname}?level=${levelId}`;
+        ? `${window.location.pathname}?sandbox=1${querySuffix}`
+        : `${window.location.pathname}?level=${levelId}${querySuffix}`;
     try {
       window.history.replaceState(null, '', nextUrl);
     } catch {
@@ -855,9 +955,11 @@ async function bootstrap(): Promise<void> {
       startOverlay,
       directPrompt,
       directLevelLabel,
+      directStartCta,
       params,
-      unlockedAudio,
-      true
+      menuAudio,
+      true,
+      touchDetectedBeforeLaunch
     ).catch((err: unknown) => {
       console.error('BELOW THE LINE failed to launch level', err);
       launching = false;
@@ -871,6 +973,14 @@ async function bootstrap(): Promise<void> {
   };
 
   for (const btn of buttons) {
+    btn.addEventListener(
+      'touchstart',
+      () => {
+        touchDetectedBeforeLaunch = true;
+        menuAudio.unlock();
+      },
+      { passive: true }
+    );
     btn.addEventListener('click', () => {
       const raw = btn.getAttribute('data-level');
       const parsed = raw === '0' ? 0 : raw === '1' ? 1 : raw === '2' ? 2 : raw === '3' ? 3 : 1;

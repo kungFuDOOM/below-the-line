@@ -1864,7 +1864,9 @@ export class Level3Zacaton {
     }
 
     // 3. Step TankManager (gas switches, wrong-gas penalties, RMB free-flow feathering, wrist LCD)
-    const tankResult = this.tankManager.update(dt, this.beat, this.rmbHeld, this.decoClear);
+    const valveHeld =
+      this.rmbHeld || (this.beat === 'freeflow' && this.deps.controller.isTouchInteractHeld());
+    const tankResult = this.tankManager.update(dt, this.beat, valveHeld, this.decoClear);
 
     // 4. HPNS camera micro-shake
     tpCamera.microShakeIntensity = phys.hpns > 0.12 ? phys.hpns : 0;
