@@ -32,6 +32,12 @@ export class ProceduralDiveAudio {
   // Deco-violation wrist computer piezo beep
   private decoBeepGain: GainNode | null = null;
   private decoBeepPhase = 0;
+  private ceilingTrappedBubbles = false;
+
+  // Level 3: Blown-regulator catastrophic free-flow wide-bandpass jet roar (1400 Hz)
+  private freeFlowGain: GainNode | null = null;
+  private freeFlowOpen = false;
+  private freeFlowIntensity = 0;
 
   public unlock(): void {
     if (this.unlocked && this.ctx) {
@@ -104,6 +110,20 @@ export class ProceduralDiveAudio {
     whiteSource.connect(wheezeBp);
     wheezeBp.connect(wheezeGain);
     wheezeGain.connect(narcosisFilter);
+
+    // Level 3 free-flow roaring gas jet (wide-bandpass 1400 Hz, Q=0.85 -> gain 0..0.75, 0.03s shutoff)
+    const freeFlowBp = ctx.createBiquadFilter();
+    freeFlowBp.type = 'bandpass';
+    freeFlowBp.frequency.value = 1400;
+    freeFlowBp.Q.value = 0.85;
+
+    const freeFlowGain = ctx.createGain();
+    freeFlowGain.gain.value = 0.0;
+
+    whiteSource.connect(freeFlowBp);
+    freeFlowBp.connect(freeFlowGain);
+    freeFlowGain.connect(narcosisFilter);
+    this.freeFlowGain = freeFlowGain;
 
     whiteSource.start();
     this.inhaleGain = inhaleGain;
@@ -254,11 +274,33 @@ export class ProceduralDiveAudio {
     }
   }
 
+  /**
+   * Level 3: Blown-regulator free-flow wide-bandpass jet roar (1400 Hz).
+   * Snaps abruptly silent (0.03s) when the diver releases RMB to close the valve.
+   */
+  public setFreeFlowRoar(open: boolean, intensity = 1.0): void {
+    this.freeFlowOpen = open;
+    this.freeFlowIntensity = Math.max(0, Math.min(1, intensity));
+    if (!this.unlocked || !this.ctx || !this.freeFlowGain || this.ctx.state !== 'running') {
+      return;
+    }
+    const now = this.ctx.currentTime;
+    this.freeFlowGain.gain.cancelScheduledValues(now);
+    this.freeFlowGain.gain.setValueAtTime(this.freeFlowGain.gain.value, now);
+    if (open) {
+      this.freeFlowGain.gain.linearRampToValueAtTime(0.75 * this.freeFlowIntensity, now + 0.025);
+    } else {
+      // Abrupt 0.03s snap to silence per SPEC sec 9
+      this.freeFlowGain.gain.linearRampToValueAtTime(0.0, now + 0.03);
+    }
+  }
+
   public update(
     dt: number,
     physiologySim: PhysiologySim,
     psi: number,
-    voidDreadWeight: number
+    voidDreadWeight: number,
+    ceilingTrapped = false
   ): void {
     if (!this.unlocked || !this.ctx || this.ctx.state !== 'running') return;
 
@@ -298,12 +340,19 @@ export class ProceduralDiveAudio {
       this.wheezeGain.gain.setTargetAtTime(targetWheeze, now, 0.045);
     }
 
-    // 4. Exhale bubble roar (350-700 Hz bandpass + 4 LFOs)
+    // 4. Exhale bubble roar (350-700 Hz bandpass + 4 LFOs; shifts to 1100 Hz under rock ceilings/domes)
     if (this.exhaleGain && this.exhaleFilter) {
       const targetExhale =
         psi > 0 && phys.alive ? breath.exhaleIntensity * (0.24 + panic * 0.28) : 0;
       this.exhaleGain.gain.setTargetAtTime(targetExhale, now, 0.055);
-      this.exhaleFilter.frequency.setTargetAtTime(480 + panic * 150, now, 0.12);
+      const isCeilingTrapped = ceilingTrapped || this.ceilingTrappedBubbles;
+      const targetFreq = isCeilingTrapped ? 1100 : 480 + panic * 150;
+      this.exhaleFilter.frequency.setTargetAtTime(targetFreq, now, 0.09);
+    }
+
+    // Keep free-flow roar synced if AudioContext just resumed while active
+    if (this.freeFlowGain && this.freeFlowOpen && (!phys.alive || psi <= 0)) {
+      this.setFreeFlowRoar(false, 0);
     }
 
     // 5. Void-dread sub-bass swells smoothly 0 -> 0.45
@@ -356,8 +405,43 @@ export class ProceduralDiveAudio {
     }
   }
 
+  public setCeilingTrappedBubbles(trapped: boolean): void {
+    this.ceilingTrappedBubbles = trapped;
+  }
+
   /**
-   * Metallic FM ping (1180 Hz + 2940 Hz, 0.18s decay) on cave BVH wall contact.
+   * Soft low-frequency underwater pressure/thunder rumble for Cloud Cut (zero musical stings).
+   */
+  public triggerCloudCutRumble(): void {
+    if (!this.unlocked || !this.ctx || !this.compressor || this.ctx.state !== 'running') {
+      return;
+    }
+    const ctx = this.ctx;
+    const now = ctx.currentTime;
+    const buf = this.createPinkNoiseBuffer(ctx, 2.8);
+    const src = ctx.createBufferSource();
+    src.buffer = buf;
+
+    const lp = ctx.createBiquadFilter();
+    lp.type = 'lowpass';
+    lp.frequency.setValueAtTime(68, now);
+    lp.Q.value = 1.2;
+
+    const env = ctx.createGain();
+    env.gain.setValueAtTime(0.0001, now);
+    env.gain.linearRampToValueAtTime(0.32, now + 0.55);
+    env.gain.exponentialRampToValueAtTime(0.0008, now + 2.65);
+
+    src.connect(lp);
+    lp.connect(env);
+    env.connect(this.compressor);
+    src.start(now);
+    src.stop(now + 2.75);
+  }
+
+  /**
+   * Procedural metallic scuba-tank clink on limestone collision:
+   * inharmonic steel partials (1180, 2714, 4390, 6180 Hz) + FM bite, fast decay, zero music.
    */
   public triggerTankClink(intensity = 0.6): void {
     const dest = this.narcosisFilter ?? this.compressor;
@@ -368,35 +452,51 @@ export class ProceduralDiveAudio {
     const ctx = this.ctx;
     const now = ctx.currentTime;
     const amp = Math.max(0.08, Math.min(0.55, intensity * 0.42));
+    // Slight pitch variance per strike so consecutive wall scrapes sound organic
+    const detuneScale = 0.96 + Math.random() * 0.08;
 
     const carrier = ctx.createOscillator();
     carrier.type = 'sine';
-    carrier.frequency.setValueAtTime(1180, now);
+    carrier.frequency.setValueAtTime(1180 * detuneScale, now);
 
     const mod = ctx.createOscillator();
     mod.type = 'sine';
-    mod.frequency.setValueAtTime(2940, now);
+    mod.frequency.setValueAtTime(2714 * detuneScale, now);
 
     const modGain = ctx.createGain();
     modGain.gain.setValueAtTime(920 * amp, now);
-    modGain.gain.exponentialRampToValueAtTime(12, now + 0.18);
-
-    const overtoneGain = ctx.createGain();
-    overtoneGain.gain.setValueAtTime(amp * 0.38, now);
-    overtoneGain.gain.exponentialRampToValueAtTime(0.0005, now + 0.14);
+    modGain.gain.exponentialRampToValueAtTime(10, now + 0.16);
 
     const env = ctx.createGain();
     env.gain.setValueAtTime(0.001, now);
-    env.gain.linearRampToValueAtTime(amp, now + 0.003);
+    env.gain.linearRampToValueAtTime(amp, now + 0.0025);
     env.gain.exponentialRampToValueAtTime(0.0005, now + 0.18);
 
     mod.connect(modGain);
     modGain.connect(carrier.frequency);
-
     carrier.connect(env);
-    mod.connect(overtoneGain);
-    overtoneGain.connect(dest);
     env.connect(dest);
+
+    // Additional inharmonic metallic shell partials (fast decay)
+    const partials: [number, number, number][] = [
+      [2714 * detuneScale, amp * 0.34, 0.13],
+      [4390 * detuneScale, amp * 0.20, 0.09],
+      [6180 * detuneScale, amp * 0.11, 0.06],
+    ];
+    for (let i = 0; i < partials.length; i++) {
+      const [freq, gainVal, decaySec] = partials[i]!;
+      const osc = ctx.createOscillator();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(freq, now);
+      const pGain = ctx.createGain();
+      pGain.gain.setValueAtTime(0.0005, now);
+      pGain.gain.linearRampToValueAtTime(gainVal, now + 0.002);
+      pGain.gain.exponentialRampToValueAtTime(0.0004, now + decaySec);
+      osc.connect(pGain);
+      pGain.connect(dest);
+      osc.start(now);
+      osc.stop(now + decaySec + 0.02);
+    }
 
     carrier.start(now);
     mod.start(now);

@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import type { DiverRig } from './DiverRig';
-import type { BreathState } from '../types';
+import type { BreathState, WristLcdTelemetry } from '../types';
 import type { PhysiologySim } from '../core/PhysiologySim';
 
 const LED_SEGMENTS = 10;
@@ -196,12 +196,16 @@ export class DiegeticGearDisplay {
   private readonly colorOff = new THREE.Color(0x090e0d);
   private readonly tempLedColor = new THREE.Color();
 
-  // 2. 1973 Analog Wrist Console (512x512 CanvasTexture redrawn at ~10 Hz)
+  // 2. Wrist Console (512x512 CanvasTexture redrawn at ~10 Hz: 1973 analog OR technical backlit LCD)
   private readonly wristCanvas: HTMLCanvasElement;
   private readonly wristCtx: CanvasRenderingContext2D;
   public readonly wristTexture: THREE.CanvasTexture;
   private wristRedrawAccum = WRIST_REDRAW_INTERVAL;
   private maxDepthFtRecorded = 0;
+  private displayStyle: 'analog1973' | 'lcd' = 'analog1973';
+  private activeGasLabel = 'AIR';
+  private lcdTelemetry: WristLcdTelemetry | null = null;
+  private bubbleCeilingY: number | null = null;
 
   // 3. Exhaust Bubble Stream (InstancedMesh, 256 cap, 1 draw call, back-to-front sorted)
   public readonly bubbleMesh: THREE.InstancedMesh;
@@ -351,6 +355,78 @@ export class DiegeticGearDisplay {
     scene.add(this.bubbleMesh);
   }
 
+  public setFogDensity(density: number): void {
+    this.bubbleUniforms.uFogDensity.value = density;
+  }
+
+  public setDisplayStyle(style: 'analog1973' | 'lcd', gasLabel?: string): void {
+    this.displayStyle = style;
+    if (gasLabel !== undefined) {
+      this.activeGasLabel = gasLabel;
+    }
+    this.wristRedrawAccum = WRIST_REDRAW_INTERVAL;
+  }
+
+  public setGasLabel(gasLabel: string): void {
+    this.activeGasLabel = gasLabel;
+  }
+
+  public setLcdTelemetry(telemetry: WristLcdTelemetry | null): void {
+    this.lcdTelemetry = telemetry;
+  }
+
+  public setBubbleCeilingY(ceilingY: number | null): void {
+    this.bubbleCeilingY = ceilingY;
+  }
+
+  /**
+   * Emits a roaring turbulent bubble torrent from a world-space point (Level 3 450 ft free-flow hose).
+   * Reuses the existing single bubble InstancedMesh (0 extra draw calls).
+   */
+  public spawnFreeFlowBurst(
+    worldPos: THREE.Vector3,
+    jetDir: THREE.Vector3,
+    count = 14,
+    speed = 1.65
+  ): void {
+    const spawnDepthFt = Math.max(0, -worldPos.y * METERS_TO_FEET);
+    const spawnAta = 1.0 + spawnDepthFt / 33.0;
+
+    for (let b = 0; b < count; b++) {
+      const i = this.bubbleCursor;
+      this.bubbleCursor = (this.bubbleCursor + 1) % BUBBLE_COUNT;
+      const i3 = i * 3;
+
+      const u = Math.random();
+      const radius =
+        u < 0.35
+          ? 0.020 + Math.random() * 0.014
+          : u < 0.78
+            ? 0.034 + Math.random() * 0.022
+            : 0.052 + Math.random() * 0.024;
+
+      this.bubbleActive[i] = 1;
+      this.bubbleAge[i] = 0;
+      this.bubbleLife[i] = 2.4 + Math.random() * 1.8;
+      this.bubbleBaseRadius[i] = radius;
+      this.bubbleSpawnAta[i] = spawnAta;
+      this.bubblePhase[i] = Math.random() * Math.PI * 2;
+      this.bubbleWobbleAmp[i] = 0.14 + Math.random() * 0.14;
+      this.bubbleWobbleFreq[i] = 3.2 + Math.random() * 2.2;
+
+      const spread = 0.055;
+      this.bubblePos[i3] = worldPos.x + (Math.random() - 0.5) * spread;
+      this.bubblePos[i3 + 1] = worldPos.y + (Math.random() - 0.5) * spread;
+      this.bubblePos[i3 + 2] = worldPos.z + (Math.random() - 0.5) * spread;
+
+      const jetSpeed = speed * (0.65 + Math.random() * 0.75);
+      this.bubbleVel[i3] = jetDir.x * jetSpeed + (Math.random() - 0.5) * 0.75;
+      this.bubbleVel[i3 + 1] =
+        Math.max(0.45, jetDir.y * jetSpeed * 0.5 + 0.65) + Math.random() * 0.55;
+      this.bubbleVel[i3 + 2] = jetDir.z * jetSpeed + (Math.random() - 0.5) * 0.75;
+    }
+  }
+
   public update(
     dt: number,
     rig: DiverRig,
@@ -374,23 +450,53 @@ export class DiegeticGearDisplay {
     // 2. Update Physical Wrist Deco-Violation Warning LED (zero extra scene lights)
     this.updateWristDecoLed(rig, physiologySim.isDecoViolation);
 
-    // 3. Redraw 1973 Analog Wrist Console at ~10 Hz (DEPTH, PSI, BPM, DECO/NDL, narcosis compass drift)
+    // 3. Redraw Wrist Console at ~10 Hz (analog1973 for L1/Sandbox, backlit LCD for L2/L3)
     this.wristRedrawAccum += dt;
     if (this.wristRedrawAccum >= WRIST_REDRAW_INTERVAL) {
       this.wristRedrawAccum = 0;
-      this.drawAnalogWristConsole(
-        depthFt,
-        psi,
-        maxPsi,
-        headingRad,
-        phys.heartRateBpm,
-        phys.decoCeilingFt,
-        phys.decoRemainingSec,
-        physiologySim.ndlSec,
-        physiologySim.isDecoViolation,
-        phys.narcosis,
-        phys.co2Load
-      );
+      if (this.displayStyle === 'lcd') {
+        if (this.lcdTelemetry !== null) {
+          this.drawZacatonLcdConsole(
+            depthFt,
+            psi,
+            maxPsi,
+            phys.heartRateBpm,
+            phys.decoCeilingFt,
+            phys.decoRemainingSec,
+            physiologySim.ndlSec,
+            physiologySim.isDecoViolation,
+            phys.co2Load,
+            phys.hpns,
+            this.lcdTelemetry
+          );
+        } else {
+          this.drawJiudanLcdComputer(
+            depthFt,
+            psi,
+            maxPsi,
+            phys.heartRateBpm,
+            phys.decoCeilingFt,
+            phys.decoRemainingSec,
+            physiologySim.ndlSec,
+            physiologySim.isDecoViolation,
+            phys.co2Load
+          );
+        }
+      } else {
+        this.drawAnalogWristConsole(
+          depthFt,
+          psi,
+          maxPsi,
+          headingRad,
+          phys.heartRateBpm,
+          phys.decoCeilingFt,
+          phys.decoRemainingSec,
+          physiologySim.ndlSec,
+          physiologySim.isDecoViolation,
+          phys.narcosis,
+          phys.co2Load
+        );
+      }
     }
 
     // 4. Update & Spawn Exhale-Synced Glass/Air Bubbles (scaled by heartRateBpm & panic)
@@ -549,9 +655,20 @@ export class DiegeticGearDisplay {
       const driftX = Math.sin(age * wobFreq + phase) * wobAmp;
       const driftZ = Math.cos(age * (wobFreq * 0.87) + phase * 1.41) * wobAmp;
 
-      const px = this.bubblePos[i3]! + (vx + driftX) * dt;
+      let px = this.bubblePos[i3]! + (vx + driftX) * dt;
       let py = this.bubblePos[i3 + 1]! + vy * dt;
-      const pz = this.bubblePos[i3 + 2]! + (vz + driftZ) * dt;
+      let pz = this.bubblePos[i3 + 2]! + (vz + driftZ) * dt;
+
+      // Ceiling-trapped bubbles (e.g., Level 3 250 ft volcanic overhang or feeder tunnel roof):
+      // clamp vertically against rock and spread horizontally across the stone ceiling
+      if (this.bubbleCeilingY !== null && py >= this.bubbleCeilingY) {
+        py = this.bubbleCeilingY;
+        const spreadAngle = phase * 3.17;
+        const spreadSpeed = 0.42;
+        px += Math.cos(spreadAngle) * spreadSpeed * dt;
+        pz += Math.sin(spreadAngle) * spreadSpeed * dt;
+        this.bubbleVel[i3 + 1] = 0.0;
+      }
 
       // Stop bubbles at the water surface (y = 0)
       if (py >= -0.05) {
@@ -1214,5 +1331,390 @@ export class DiegeticGearDisplay {
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     ctx.fillText(`${String(headingDeg).padStart(3, '0')}°`, cx, cy + 18);
+  }
+
+  /**
+   * Backlit amber/green technical LCD dive computer for Level 2 (Jiudan North):
+   * DEPTH FT, GAS MIX, PSI, DECO CEILING, TIME TO CLEAR, BPM / CO2.
+   */
+  private drawJiudanLcdComputer(
+    depthFt: number,
+    psi: number,
+    maxPsi: number,
+    heartRateBpm: number,
+    decoCeilingFt: number,
+    decoRemainingSec: number,
+    ndlSec: number,
+    isDecoViolation: boolean,
+    co2Load: number
+  ): void {
+    const ctx = this.wristCtx;
+    const w = 512;
+    const h = 512;
+
+    ctx.fillStyle = '#0c110e';
+    ctx.fillRect(0, 0, w, h);
+
+    // Rugged bezel
+    ctx.strokeStyle = '#2b342f';
+    ctx.lineWidth = 14;
+    ctx.strokeRect(12, 12, w - 24, h - 24);
+
+    // Backlit dark-olive OLED/LCD panel
+    ctx.fillStyle = isDecoViolation ? '#1a0c0a' : '#0f1c14';
+    ctx.fillRect(34, 38, w - 68, h - 76);
+    ctx.strokeStyle = isDecoViolation ? '#b53428' : '#3a6648';
+    ctx.lineWidth = 3;
+    ctx.strokeRect(34, 38, w - 68, h - 76);
+
+    // Header bar
+    ctx.fillStyle = '#75b584';
+    ctx.font = 'bold 18px monospace';
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'top';
+    ctx.fillText('TECH-OC // JIUDAN', 52, 54);
+    ctx.textAlign = 'right';
+    ctx.fillStyle = '#e8b34a';
+    ctx.fillText(`GAS: ${this.activeGasLabel}`, w - 52, 54);
+
+    // Divider
+    ctx.strokeStyle = '#294533';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(46, 86);
+    ctx.lineTo(w - 46, 86);
+    ctx.stroke();
+
+    // Primary Depth & PSI
+    ctx.textAlign = 'left';
+    ctx.fillStyle = '#7ca888';
+    ctx.font = 'bold 16px monospace';
+    ctx.fillText('DEPTH (FT)', 54, 102);
+    ctx.fillStyle = '#c8f5d2';
+    ctx.font = 'bold 72px monospace';
+    ctx.fillText(String(Math.round(depthFt)).padStart(3, '0'), 52, 124);
+
+    ctx.textAlign = 'right';
+    ctx.fillStyle = '#7ca888';
+    ctx.font = 'bold 16px monospace';
+    ctx.fillText('TANK PSI', w - 54, 102);
+    const lowPsi = psi <= 500;
+    ctx.fillStyle = lowPsi ? '#ff4a3a' : psi <= maxPsi * 0.35 ? '#f0a838' : '#d8f5bc';
+    ctx.font = 'bold 64px monospace';
+    ctx.fillText(String(Math.round(psi)), w - 52, 128);
+
+    // Divider 2
+    ctx.beginPath();
+    ctx.moveTo(46, 224);
+    ctx.lineTo(w - 46, 224);
+    ctx.stroke();
+
+    // Deco Ceiling & Time to Clear
+    ctx.textAlign = 'left';
+    ctx.fillStyle = isDecoViolation ? '#ff5447' : '#d6a442';
+    ctx.font = 'bold 16px monospace';
+    ctx.fillText(isDecoViolation ? 'CEILING VIOLATION' : 'DECO CEILING', 54, 242);
+    ctx.font = 'bold 46px monospace';
+    ctx.fillText(decoCeilingFt > 0.5 ? `${Math.round(decoCeilingFt)} FT` : '0 FT', 54, 268);
+
+    ctx.textAlign = 'right';
+    ctx.fillStyle = '#7ca888';
+    ctx.font = 'bold 16px monospace';
+    ctx.fillText(decoCeilingFt > 0.5 ? 'TIME TO CLEAR' : 'NDL', w - 54, 242);
+    const secVal = decoCeilingFt > 0.5 ? decoRemainingSec : ndlSec;
+    const mins = Math.floor(secVal / 60);
+    const secs = Math.floor(secVal % 60);
+    ctx.fillStyle = isDecoViolation ? '#ff5447' : '#e8c468';
+    ctx.font = 'bold 46px monospace';
+    ctx.fillText(`${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`, w - 54, 268);
+
+    // Divider 3
+    ctx.beginPath();
+    ctx.moveTo(46, 344);
+    ctx.lineTo(w - 46, 344);
+    ctx.stroke();
+
+    // Bottom biometric strip: BPM + CO2 load
+    ctx.textAlign = 'left';
+    ctx.fillStyle = '#7ca888';
+    ctx.font = 'bold 16px monospace';
+    ctx.fillText(`BPM ${Math.round(heartRateBpm)}`, 54, 366);
+    ctx.textAlign = 'right';
+    ctx.fillStyle = co2Load > 0.5 ? '#ff5a47' : '#d6a442';
+    ctx.fillText(`CO2 ${Math.round(co2Load * 100)}%`, w - 54, 366);
+
+    // CO2 bar
+    ctx.fillStyle = '#182b20';
+    ctx.fillRect(54, 404, w - 108, 26);
+    ctx.fillStyle = co2Load > 0.55 ? '#ff4438' : co2Load > 0.25 ? '#e6a02c' : '#4ec47d';
+    ctx.fillRect(54, 404, Math.round((w - 108) * THREE.MathUtils.clamp(co2Load, 0, 1)), 26);
+
+    this.wristTexture.needsUpdate = true;
+  }
+
+  /**
+   * 1994 Technical Backlit Amber/Green LCD Dive Computer (Level 3 Cenote Zacatón).
+   * Displays DEPTH FT, GAS MIX + [1/2/3] pills, PSI bar, DECO CEILING / TIME TO CLEAR,
+   * BPM/CO2/HPNS, and diegetic switch / valve / abort prompts with zero floating DOM HUD.
+   */
+  private drawZacatonLcdConsole(
+    depthFt: number,
+    psi: number,
+    maxPsi: number,
+    heartRateBpm: number,
+    decoCeilingFt: number,
+    decoRemainingSec: number,
+    ndlSec: number,
+    isDecoViolation: boolean,
+    co2Load: number,
+    hpns: number,
+    lcd: WristLcdTelemetry
+  ): void {
+    const ctx = this.wristCtx;
+    const w = 512;
+    const h = 512;
+
+    // Rugged matte-polymer technical computer bezel
+    ctx.fillStyle = '#0d1310';
+    ctx.fillRect(0, 0, w, h);
+
+    // Subtle amber-green backlit LCD inner recess
+    const bgGrad = ctx.createLinearGradient(0, 20, 0, h - 20);
+    bgGrad.addColorStop(0, '#13211a');
+    bgGrad.addColorStop(1, '#0b1611');
+    ctx.fillStyle = bgGrad;
+    ctx.fillRect(18, 18, w - 36, h - 36);
+
+    ctx.strokeStyle = '#334d3e';
+    ctx.lineWidth = 5;
+    ctx.strokeRect(18, 18, w - 36, h - 36);
+
+    // Header bar
+    ctx.fillStyle = '#1b3025';
+    ctx.fillRect(22, 22, w - 44, 38);
+    ctx.fillStyle = '#9fd9ae';
+    ctx.font = 'bold 16px monospace';
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'middle';
+    ctx.fillText('MIX-PRO 94 // ZACATON', 34, 41);
+
+    // Top-right recessed red Deco-Violation Warning LED
+    const ledFlash = isDecoViolation && Math.sin(this.elapsed * 4.5 * Math.PI * 2) > -0.35;
+    ctx.beginPath();
+    ctx.arc(466, 41, 10, 0, Math.PI * 2);
+    ctx.fillStyle = ledFlash ? '#ff3a2e' : isDecoViolation ? '#7a1612' : '#22382b';
+    ctx.fill();
+    ctx.strokeStyle = '#5a7865';
+    ctx.lineWidth = 2;
+    ctx.stroke();
+
+    // --- ROW 1: DEPTH FT (left) & GAS MIX + [1][2][3] PILLS (right) ---
+    ctx.fillStyle = '#0f1c16';
+    ctx.fillRect(28, 70, 222, 134);
+    ctx.strokeStyle = '#2d4739';
+    ctx.lineWidth = 2;
+    ctx.strokeRect(28, 70, 222, 134);
+
+    ctx.fillStyle = '#7bb88e';
+    ctx.font = 'bold 15px monospace';
+    ctx.textAlign = 'left';
+    ctx.fillText('DEPTH FT', 40, 92);
+    ctx.textAlign = 'right';
+    ctx.fillStyle = '#629172';
+    ctx.fillText(`MAX ${Math.round(this.maxDepthFtRecorded)}`, 238, 92);
+
+    ctx.textAlign = 'center';
+    ctx.fillStyle = depthFt > 700 ? '#f5b84c' : '#cbf7d6';
+    ctx.font = 'bold 64px monospace';
+    ctx.fillText(`${Math.round(depthFt)}`, 139, 152);
+
+    // Right box: GAS MIX
+    ctx.fillStyle = '#0f1c16';
+    ctx.fillRect(262, 70, 222, 134);
+    ctx.strokeStyle = lcd.isFreeFlowing ? '#ff4d3d' : '#2d4739';
+    ctx.lineWidth = lcd.isFreeFlowing ? 3 : 2;
+    ctx.strokeRect(262, 70, 222, 134);
+
+    ctx.fillStyle = '#7bb88e';
+    ctx.font = 'bold 15px monospace';
+    ctx.textAlign = 'left';
+    ctx.fillText('ACTIVE GAS', 274, 92);
+
+    const gasLabel = lcd.gasMixLabel || 'AIR 21/79';
+    ctx.textAlign = 'center';
+    ctx.fillStyle = lcd.isFreeFlowing ? '#ff6454' : '#f5c767';
+    ctx.font = 'bold 28px monospace';
+    ctx.fillText(gasLabel, 373, 134);
+
+    // [1] AIR  [2] HEL  [3] TMX pills
+    const pills: [number, string][] = [
+      [1, '1:AIR'],
+      [2, '2:HEL'],
+      [3, '3:TMX'],
+    ];
+    const activeSlot = lcd.gasSlot;
+    for (let i = 0; i < pills.length; i++) {
+      const [slot, text] = pills[i]!;
+      const px = 272 + i * 68;
+      const py = 164;
+      const active = activeSlot === slot;
+      ctx.fillStyle = active ? '#2b5e42' : '#13241c';
+      ctx.fillRect(px, py, 64, 28);
+      ctx.strokeStyle = active ? '#7cf0a8' : '#2a4236';
+      ctx.lineWidth = active ? 2 : 1;
+      ctx.strokeRect(px, py, 64, 28);
+      ctx.fillStyle = active ? '#d8ffe4' : '#6c8f78';
+      ctx.font = 'bold 13px monospace';
+      ctx.textAlign = 'center';
+      ctx.fillText(text, px + 32, py + 15);
+    }
+
+    // --- ROW 2: TANK PRESSURE PSI BAR ---
+    ctx.fillStyle = '#0f1c16';
+    ctx.fillRect(28, 214, 456, 84);
+    ctx.strokeStyle = psi <= 500 || lcd.isFreeFlowing ? '#ff4638' : '#2d4739';
+    ctx.lineWidth = psi <= 500 ? 3 : 2;
+    ctx.strokeRect(28, 214, 456, 84);
+
+    const psiLow = psi <= 500;
+    const psiWarn = psi <= 1100;
+    const psiCol = psiLow ? '#ff4d3d' : psiWarn ? '#f5b84c' : '#8ef0b0';
+    ctx.textAlign = 'left';
+    ctx.fillStyle = '#7bb88e';
+    ctx.font = 'bold 15px monospace';
+    ctx.fillText(lcd.isFreeFlowing ? 'STAGE 450 PSI [FREE-FLOW]' : 'TANK PRESSURE', 40, 236);
+    ctx.textAlign = 'right';
+    ctx.fillStyle = psiCol;
+    ctx.font = 'bold 30px monospace';
+    ctx.fillText(`${Math.round(psi)} PSI`, 472, 238);
+
+    const barX = 40;
+    const barY = 262;
+    const barW = 432;
+    const barH = 22;
+    const psiFrac = THREE.MathUtils.clamp(psi / Math.max(1, maxPsi), 0, 1);
+    ctx.fillStyle = '#182b21';
+    ctx.fillRect(barX, barY, barW, barH);
+    ctx.fillStyle = psiCol;
+    ctx.fillRect(barX, barY, Math.round(barW * psiFrac), barH);
+
+    // --- ROW 3: DECO CEILING / TIME TO CLEAR (left) & BIOMETRICS (right) ---
+    const decoClear = Boolean(lcd.decoClear);
+    const clearBlink = decoClear && Math.sin(this.elapsed * 6.0) > -0.2;
+    ctx.fillStyle = isDecoViolation && ledFlash ? '#360d0b' : decoClear ? '#102e1c' : '#0f1c16';
+    ctx.fillRect(28, 308, 266, 108);
+    ctx.strokeStyle = isDecoViolation ? '#ff3a2e' : decoClear ? '#58f28d' : '#2d4739';
+    ctx.lineWidth = isDecoViolation || decoClear ? 3 : 2;
+    ctx.strokeRect(28, 308, 266, 108);
+
+    ctx.textAlign = 'left';
+    if (decoClear) {
+      ctx.fillStyle = '#7cf0a8';
+      ctx.font = 'bold 15px monospace';
+      ctx.fillText('DECO STATUS', 40, 330);
+      ctx.textAlign = 'center';
+      ctx.fillStyle = clearBlink ? '#78ffaa' : '#3fb86d';
+      ctx.font = 'bold 44px monospace';
+      ctx.fillText('CLEAR', 161, 378);
+    } else if (decoCeilingFt > 0.5) {
+      ctx.fillStyle = isDecoViolation ? '#ff594a' : '#f5b84c';
+      ctx.font = 'bold 15px monospace';
+      ctx.fillText(isDecoViolation ? 'DECO VIOLATION!' : 'DECO CEILING', 40, 330);
+      ctx.fillStyle = isDecoViolation ? '#ff4234' : '#ffd27a';
+      ctx.font = 'bold 40px monospace';
+      ctx.fillText(`${Math.round(decoCeilingFt)} FT`, 40, 380);
+
+      const mins = Math.floor(decoRemainingSec / 60);
+      const secs = Math.floor(decoRemainingSec % 60);
+      const timeStr = `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+      ctx.textAlign = 'right';
+      ctx.fillStyle = '#f5c767';
+      ctx.font = 'bold 34px monospace';
+      ctx.fillText(timeStr, 282, 380);
+    } else {
+      ctx.fillStyle = '#7bb88e';
+      ctx.font = 'bold 15px monospace';
+      ctx.fillText('NDL / CEILING', 40, 330);
+      const ndlMin = Math.max(1, Math.min(99, Math.round(ndlSec / 60)));
+      ctx.fillStyle = '#b9f5c8';
+      ctx.font = 'bold 38px monospace';
+      ctx.fillText(`${ndlMin}m`, 40, 380);
+      ctx.textAlign = 'right';
+      ctx.fillStyle = '#53bd7e';
+      ctx.font = 'bold 24px monospace';
+      ctx.fillText('0 FT', 282, 380);
+    }
+
+    // Right box: BPM / CO2 / HPNS
+    ctx.fillStyle = '#0f1c16';
+    ctx.fillRect(304, 308, 180, 108);
+    ctx.strokeStyle = '#2d4739';
+    ctx.lineWidth = 2;
+    ctx.strokeRect(304, 308, 180, 108);
+
+    ctx.textAlign = 'left';
+    ctx.fillStyle = '#7bb88e';
+    ctx.font = 'bold 14px monospace';
+    ctx.fillText('BPM', 316, 332);
+    ctx.fillText('CO2', 316, 364);
+    ctx.fillText('HPNS', 316, 396);
+
+    ctx.textAlign = 'right';
+    ctx.fillStyle = heartRateBpm >= 140 ? '#ff594a' : '#cbf7d6';
+    ctx.font = 'bold 22px monospace';
+    ctx.fillText(`${Math.round(heartRateBpm)}`, 472, 332);
+
+    ctx.fillStyle = co2Load >= 0.55 ? '#ff594a' : '#cbf7d6';
+    ctx.fillText(`${Math.round(co2Load * 100)}%`, 472, 364);
+
+    ctx.fillStyle = hpns >= 0.3 ? '#f5b84c' : '#789e84';
+    ctx.fillText(`${Math.round(hpns * 100)}%`, 472, 396);
+
+    // --- ROW 4: DIEGETIC PROMPT / ALERT BANNER ---
+    const sev = lcd.promptSeverity;
+    const bannerFlash =
+      (sev === 'danger' || sev === 'warn') && Math.sin(this.elapsed * 5.0) > -0.3;
+    const bgCol =
+      sev === 'danger'
+        ? bannerFlash
+          ? '#4a120f'
+          : '#240c0a'
+        : sev === 'warn'
+          ? bannerFlash
+            ? '#3b2b0d'
+            : '#211909'
+          : sev === 'clear'
+            ? '#123822'
+            : '#14261d';
+    const borderCol =
+      sev === 'danger'
+        ? '#ff4d3d'
+        : sev === 'warn'
+          ? '#f5b84c'
+          : sev === 'clear'
+            ? '#58f28d'
+            : '#3d634e';
+    const textCol =
+      sev === 'danger'
+        ? '#ff877a'
+        : sev === 'warn'
+          ? '#ffe08a'
+          : sev === 'clear'
+            ? '#8effb8'
+            : '#b5ebd0';
+
+    ctx.fillStyle = bgCol;
+    ctx.fillRect(28, 426, 456, 58);
+    ctx.strokeStyle = borderCol;
+    ctx.lineWidth = 3;
+    ctx.strokeRect(28, 426, 456, 58);
+
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillStyle = textCol;
+    ctx.font = 'bold 22px monospace';
+    ctx.fillText(lcd.promptText || 'HOLD LINE // MONITOR GAS', w * 0.5, 455);
+
+    this.wristTexture.needsUpdate = true;
   }
 }

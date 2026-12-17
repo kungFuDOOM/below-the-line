@@ -1,5 +1,11 @@
 import * as THREE from 'three';
-import type { BreathState, DiverPhysiology, TankState } from '../types';
+import type {
+  BreathState,
+  DiveInertiaProfile,
+  DiverPhysiology,
+  GasMix,
+  TankState,
+} from '../types';
 import type { CaveCollider } from './CaveCollider';
 import { PhysiologySim, type PhysiologyStepInput } from './PhysiologySim';
 
@@ -46,8 +52,21 @@ export class DiveController {
   private laggedForward = 0;
   private laggedRight = 0;
 
+  // Optional inertia profile (default = 1.0 across the board, preserving sandbox feel;
+  // Level 3 raises linear/rotational inertia for 200 lb strapped technical tanks)
+  private inertiaLinearDragMult = 1.0;
+  private inertiaThrustMult = 1.0;
+  private inertiaRotRateMult = 1.0;
+  private inertiaInputLagRate = Infinity;
+  public isInflatingBcd = false;
+
+  // Optional gas burn multiplier (e.g. 2.0 during Level 2 buddy air-share tow)
+  public gasBurnMultiplier = 1.0;
+
   private onCycleTorchCb: (() => void) | null = null;
   private onToggleBackupCb: (() => void) | null = null;
+  private onGasSlotCb: ((slot: 1 | 2 | 3) => void) | null = null;
+  private onInteractCb: (() => void) | null = null;
 
   // Pre-allocated physiology step input (zero per-frame heap allocations)
   private readonly physInput: PhysiologyStepInput = {
@@ -56,6 +75,7 @@ export class DiveController {
     isPanicKicking: false,
     isCalmBreathing: false,
     voidDread: 0,
+    gasBurnMultiplier: 1.0,
   };
 
   // Scratch vectors (zero per-frame heap allocations)
@@ -126,6 +146,41 @@ export class DiveController {
     this.onToggleBackupCb = onToggleBackup;
   }
 
+  public setLevelCallbacks(
+    onGasSlot: ((slot: 1 | 2 | 3) => void) | null,
+    onInteract: (() => void) | null
+  ): void {
+    this.onGasSlotCb = onGasSlot;
+    this.onInteractCb = onInteract;
+  }
+
+  public setInertiaProfile(profile: Partial<DiveInertiaProfile>): void {
+    if (profile.linearDragMult !== undefined) this.inertiaLinearDragMult = profile.linearDragMult;
+    if (profile.thrustMult !== undefined) this.inertiaThrustMult = profile.thrustMult;
+    if (profile.rotationalRateMult !== undefined) this.inertiaRotRateMult = profile.rotationalRateMult;
+    if (profile.inputLagRate !== undefined) this.inertiaInputLagRate = profile.inputLagRate;
+  }
+
+  public setGasMix(gas: GasMix, psi?: number, maxPsi?: number): void {
+    this.tank.gas = { ...gas };
+    if (maxPsi !== undefined) this.tank.maxPsi = maxPsi;
+    if (psi !== undefined) {
+      this.setPsi(psi);
+    }
+  }
+
+  public isInteractHeld(): boolean {
+    return this.keysDown.has('KeyE');
+  }
+
+  public isKeyDown(code: string): boolean {
+    return this.keysDown.has(code);
+  }
+
+  public isKeyHeld(code: string): boolean {
+    return this.keysDown.has(code);
+  }
+
   private handleKeyDown(e: KeyboardEvent): void {
     const code = e.code;
 
@@ -154,6 +209,14 @@ export class DiveController {
         this.onCycleTorchCb?.();
       } else if (code === 'KeyB') {
         this.onToggleBackupCb?.();
+      } else if (code === 'Digit1') {
+        this.onGasSlotCb?.(1);
+      } else if (code === 'Digit2') {
+        this.onGasSlotCb?.(2);
+      } else if (code === 'Digit3') {
+        this.onGasSlotCb?.(3);
+      } else if (code === 'KeyE') {
+        this.onInteractCb?.();
       }
     }
 
@@ -198,6 +261,7 @@ export class DiveController {
     const isLimp = this.physiologySim.isLimp;
 
     // BCD inflate (Space) / deflate (Ctrl) — disabled when limp/unconscious
+    this.isInflatingBcd = false;
     if (!isLimp) {
       const inflateHeld = this.keysDown.has('Space');
       const deflateHeld =
@@ -205,6 +269,7 @@ export class DiveController {
 
       if (inflateHeld && !deflateHeld && this.tank.psi > 0) {
         // Scuba power inflator injects ambient-pressure air from the tank
+        this.isInflatingBcd = true;
         this.bcdAirVolume += 1.65 * ambientAta * dt;
         this.tank.psi = Math.max(0, this.tank.psi - 1.4 * ambientAta * dt);
       } else if (deflateHeld && !inflateHeld) {
@@ -212,7 +277,7 @@ export class DiveController {
         this.bcdAirVolume -= 1.85 * ambientAta * dt;
       }
     }
-    this.bcdAirVolume = Math.max(0.0, Math.min(20.0, this.bcdAirVolume));
+    this.bcdAirVolume = Math.max(0.0, Math.min(60.0, this.bcdAirVolume));
 
     // Read directional swim input
     let rawFwd = 0;
@@ -238,11 +303,12 @@ export class DiveController {
       rawRight = 0;
     }
 
-    // Nitrogen Narcosis input inertia lag (instant when narcosis == 0; sluggish underwater drift at high narcosis)
+    // Nitrogen Narcosis + heavy-gear input inertia lag
     const narcosis = this.physiology.narcosis;
-    if (narcosis > 0.02) {
-      const lagRate = THREE.MathUtils.lerp(16.0, 2.0, narcosis);
-      const alpha = 1 - Math.exp(-lagRate * dt);
+    const narcLagRate = narcosis > 0.02 ? THREE.MathUtils.lerp(16.0, 2.0, narcosis) : Infinity;
+    const effLagRate = Math.min(narcLagRate, this.inertiaInputLagRate);
+    if (Number.isFinite(effLagRate)) {
+      const alpha = 1 - Math.exp(-effLagRate * dt);
       this.laggedForward += (rawFwd - this.laggedForward) * alpha;
       this.laggedRight += (rawRight - this.laggedRight) * alpha;
       if (Math.abs(this.laggedForward) < 0.01 && rawFwd === 0) this.laggedForward = 0;
@@ -290,7 +356,7 @@ export class DiveController {
         this.thrustDir.multiplyScalar(1 / Math.sqrt(tLenSq));
       }
 
-      const thrustMag = this.isPanicKicking ? PANIC_THRUST : FROG_THRUST;
+      const thrustMag = (this.isPanicKicking ? PANIC_THRUST : FROG_THRUST) * this.inertiaThrustMult;
       this.velocity.addScaledVector(this.thrustDir, thrustMag * dt);
     } else if (this.isCalmBreathing) {
       // Gentle trim hover stabilization when actively calming down
@@ -310,9 +376,12 @@ export class DiveController {
 
     this.velocity.y += buoyancyAccel * dt;
     const speed = this.velocity.length();
-    this.velocity.addScaledVector(this.velocity, -DRAG_COEFF * speed * dt);
+    this.velocity.addScaledVector(
+      this.velocity,
+      -DRAG_COEFF * this.inertiaLinearDragMult * speed * dt
+    );
     // Tiny linear viscous water damping so zero-speed stillness settles cleanly
-    this.velocity.multiplyScalar(Math.max(0, 1 - 0.18 * dt));
+    this.velocity.multiplyScalar(Math.max(0, 1 - 0.18 * this.inertiaLinearDragMult * dt));
 
     // Integrate position
     this.position.addScaledVector(this.velocity, dt);
@@ -326,7 +395,7 @@ export class DiveController {
     }
 
     // Update rough body forward axis for oriented capsule collision
-    const bodyTurnRate = THREE.MathUtils.lerp(5.0, 2.0, narcosis);
+    const bodyTurnRate = THREE.MathUtils.lerp(5.0, 2.0, narcosis) * this.inertiaRotRateMult;
     this.bodyForward.lerp(this.aimDir, Math.min(1, bodyTurnRate * dt)).normalize();
 
     // Resolve capsule collision against cave BVH (shaft + silt ledge)
@@ -338,6 +407,7 @@ export class DiveController {
     this.physInput.isPanicKicking = this.isPanicKicking;
     this.physInput.isCalmBreathing = this.isCalmBreathing;
     this.physInput.voidDread = voidDread;
+    this.physInput.gasBurnMultiplier = this.gasBurnMultiplier;
     this.physiologySim.step(dt, this.tank, this.physInput);
   }
 }

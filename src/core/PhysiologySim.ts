@@ -45,6 +45,8 @@ export interface PhysiologyStepInput {
   isPanicKicking: boolean;
   isCalmBreathing: boolean;
   voidDread: number;
+  /** Optional gas consumption multiplier (e.g. 2.0 when sharing one tank during buddy tow) */
+  gasBurnMultiplier?: number;
 }
 
 /**
@@ -192,6 +194,35 @@ export class PhysiologySim {
     this.recomputeDerivedFlags();
   }
 
+  /**
+   * Level hook for gas-switch penalties (wrong gas -> extra narcosis/HPNS/hypoxia stress)
+   * and manual valve-feathering breath relief in Level 3.
+   */
+  public applyExternalPenalty(
+    narcosisDelta: number,
+    hpnsDelta: number,
+    oxToxDelta: number,
+    co2Delta: number,
+    panicDelta: number
+  ): void {
+    const s = this.state;
+    if (!s.alive) return;
+    if (narcosisDelta !== 0) s.narcosis = clamp(s.narcosis + narcosisDelta, 0, 1);
+    if (hpnsDelta !== 0) s.hpns = clamp(s.hpns + hpnsDelta, 0, 1);
+    if (oxToxDelta !== 0) s.oxToxLoad = clamp(s.oxToxLoad + oxToxDelta, 0, 1);
+    if (co2Delta !== 0) s.co2Load = clamp(s.co2Load + co2Delta, 0, 1);
+    if (panicDelta !== 0) s.panic = clamp(s.panic + panicDelta, 0, 1);
+  }
+
+  /**
+   * Resets breath relief during Level 3 manual valve-feathering when the diver takes a breath.
+   */
+  public refreshBreathFromValve(dt: number): void {
+    this.outOfAirSec = Math.max(0, this.outOfAirSec - dt * 22.0);
+    this.outOfAirBlackout = clamp(this.outOfAirSec / OUT_OF_AIR_BLACKOUT_SEC, 0, 1);
+    this.state.co2Load = clamp(this.state.co2Load - dt * 0.22, 0, 1);
+  }
+
   public step(dt: number, tank: TankState, input: PhysiologyStepInput): void {
     this.elapsedSec += dt;
 
@@ -316,9 +347,12 @@ export class PhysiologySim {
     if (tank.valveOpen && tank.psi > 0) {
       const panicMult = 1.0 + 1.4 * s.panic;
       const flutterMult = input.isPanicKicking ? 2.2 : 1.0;
+      const shareMult = input.gasBurnMultiplier ?? 1.0;
       const freeFlowBonus = tank.isFreeFlowing ? 28.0 : 0.0;
       const deltaPsi =
-        (RMV_BASE_PSI_PER_SEC * panicMult * flutterMult + freeFlowBonus) * ambientAta * dt;
+        (RMV_BASE_PSI_PER_SEC * panicMult * flutterMult * shareMult + freeFlowBonus) *
+        ambientAta *
+        dt;
       tank.psi = Math.max(0, tank.psi - deltaPsi);
     }
 

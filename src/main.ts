@@ -3,10 +3,15 @@ import type {
   BtlDebugApi,
   BtlDebugState,
   LevelConfig,
+  M4BeatId,
   PhysiologyOverrides,
   TorchMode,
+  ZacatonBeat,
 } from './types';
-import { buildSandboxShaft } from './levels/SandboxShaft';
+import { buildSandboxShaft, type SandboxShaftResult } from './levels/SandboxShaft';
+import { Level1TheShaft } from './levels/Level1_TheShaft';
+import { Level2JiudanNorth } from './levels/Level2_JiudanNorth';
+import { LEVEL3_CONFIG, Level3Zacaton } from './levels/Level3_Zacaton';
 import { CaveCollider } from './core/CaveCollider';
 import { DiveController } from './core/DiveController';
 import { ThirdPersonCamera } from './core/ThirdPersonCamera';
@@ -31,6 +36,8 @@ declare global {
 const FIXED_DT = 1 / 60;
 const MAX_SUBSTEPS = 5;
 
+type LevelSelection = 0 | 1 | 2 | 3;
+
 const SANDBOX_CONFIG: LevelConfig = {
   id: 'm1-sandbox-shaft',
   name: 'Thalassophobia Sandbox',
@@ -43,15 +50,55 @@ const SANDBOX_CONFIG: LevelConfig = {
   wristDisplayStyle: 'analog1973',
 };
 
-async function bootstrap(): Promise<void> {
-  const canvas = document.getElementById('app-canvas') as HTMLCanvasElement | null;
-  const startOverlay = document.getElementById('start-overlay') as HTMLDivElement | null;
-  if (!canvas) {
-    throw new Error('Missing #app-canvas element');
-  }
+const LEVEL_SUBTITLES: Record<LevelSelection, string> = {
+  0: 'SANDBOX // THALASSOPHOBIA SHAFT',
+  1: '01 // THE SHAFT — MOUNT GAMBIER, 1973',
+  2: '02 // JIUDAN NORTH — GUANGXI, 2014',
+  3: '03 // CENOTE ZACATÓN — TAMAULIPAS, 1994',
+};
 
-  // URL params for headless screenshot inspection (?wrist=1, ?look=down)
-  const params = new URLSearchParams(window.location.search);
+function parseRequestedLevel(params: URLSearchParams): LevelSelection | null {
+  if (params.get('sandbox') === '1') {
+    return 0;
+  }
+  const raw = params.get('level');
+  if (raw === '0') return 0;
+  if (raw === '1') return 1;
+  if (raw === '2') return 2;
+  if (raw === '3') return 3;
+
+  // Preserve M2 headless screenshot query params (?wrist=1, ?look=down) without a level param
+  if (params.get('wrist') === '1' || params.get('look') === 'down') {
+    return 0;
+  }
+  return null;
+}
+
+function requestCanvasPointerLock(canvas: HTMLCanvasElement): void {
+  if (document.pointerLockElement !== canvas && canvas.requestPointerLock) {
+    try {
+      const res = canvas.requestPointerLock() as unknown as Promise<void> | undefined;
+      if (res && typeof res.catch === 'function') {
+        res.catch(() => {
+          // Ignore pointer lock rejection in headless/automated browsers
+        });
+      }
+    } catch {
+      // Ignore pointer lock errors when unavailable
+    }
+  }
+}
+
+async function launchLevel(
+  levelId: LevelSelection,
+  canvas: HTMLCanvasElement,
+  startOverlay: HTMLDivElement | null,
+  directPrompt: HTMLDivElement | null,
+  directLevelLabel: HTMLDivElement | null,
+  params: URLSearchParams,
+  preUnlockedAudio: ProceduralDiveAudio | null,
+  launchedFromMenu: boolean
+): Promise<void> {
   const forceWrist = params.get('wrist') === '1';
   const forceLookDown = params.get('look') === 'down';
 
@@ -83,46 +130,83 @@ async function bootstrap(): Promise<void> {
     180
   );
 
-  // --- World Geometry & Multi-Mesh BVH Collider (limestone shaft + sediment silt terrace) ---
-  const shaft = buildSandboxShaft();
-  scene.add(shaft.group);
-  const collider = new CaveCollider(shaft.colliderMeshes);
+  // --- World Geometry & Multi-Mesh BVH Collider ---
+  let sandboxShaft: SandboxShaftResult | null = null;
+  let level1: Level1TheShaft | null = null;
+  let level2: Level2JiudanNorth | null = null;
+  let level3: Level3Zacaton | null = null;
+  let collider: CaveCollider;
+  let controller: DiveController;
 
-  // --- Physics Controller, Camera & Audio ---
-  const controller = new DiveController(-SANDBOX_CONFIG.startDepthMeters);
+  if (levelId === 1) {
+    level1 = await Level1TheShaft.create();
+    scene.add(level1.group);
+    collider = new CaveCollider(level1.colliderMeshes);
+    controller = new DiveController(
+      level1.startPosition.y,
+      level1.startPosition.x,
+      level1.startPosition.z
+    );
+  } else if (levelId === 2) {
+    level2 = new Level2JiudanNorth(scene);
+    collider = new CaveCollider(level2.world.colliderMeshes);
+    controller = new DiveController(
+      level2.startPos.y,
+      level2.startPos.x,
+      level2.startPos.z
+    );
+  } else if (levelId === 3) {
+    level3 = new Level3Zacaton();
+    scene.add(level3.group);
+    collider = new CaveCollider(level3.colliderMeshes);
+    const spawn = level3.getSpawnPosition();
+    controller = new DiveController(spawn.y, spawn.x, spawn.z);
+  } else {
+    sandboxShaft = buildSandboxShaft();
+    scene.add(sandboxShaft.group);
+    collider = new CaveCollider(sandboxShaft.colliderMeshes);
+    controller = new DiveController(-SANDBOX_CONFIG.startDepthMeters);
+  }
+
+  // --- Camera & Audio ---
   const tpCamera = new ThirdPersonCamera(camera, canvas);
-  const audio = new ProceduralDiveAudio();
+  const audio = preUnlockedAudio ?? new ProceduralDiveAudio();
 
-  // --- Click-to-start overlay (requests pointer lock + unlocks Web Audio) ---
-  let started = false;
+  // --- Overlay Dismissal & Pointer Lock ---
+  let started = launchedFromMenu;
+
+  const dismissStartOverlay = (): void => {
+    started = true;
+    if (startOverlay) {
+      startOverlay.style.display = 'none';
+      startOverlay.classList.add('hidden');
+    }
+  };
+
   const startDive = (): void => {
     started = true;
     if (startOverlay) {
       startOverlay.classList.add('hidden');
+      window.setTimeout(() => {
+        if (started && startOverlay) {
+          startOverlay.style.display = 'none';
+        }
+      }, 600);
     }
     audio.unlock();
-    if (document.pointerLockElement !== canvas && canvas.requestPointerLock) {
-      try {
-        const res = canvas.requestPointerLock() as unknown as Promise<void> | undefined;
-        if (res && typeof res.catch === 'function') {
-          res.catch(() => {
-            // Ignore pointer lock rejection in headless/automated browsers
-          });
-        }
-      } catch {
-        // Ignore pointer lock errors when unavailable
-      }
-    }
+    requestCanvasPointerLock(canvas);
   };
 
   if (startOverlay) {
-    if (forceWrist || forceLookDown) {
-      startOverlay.style.display = 'none';
-      startOverlay.classList.add('hidden');
-      started = true;
-    } else {
-      startOverlay.addEventListener('click', startDive);
-      startOverlay.addEventListener('keydown', (e) => {
+    if (launchedFromMenu || forceWrist || forceLookDown) {
+      dismissStartOverlay();
+    } else if (directPrompt) {
+      if (directLevelLabel) {
+        directLevelLabel.textContent = LEVEL_SUBTITLES[levelId];
+      }
+      directPrompt.classList.add('active');
+      directPrompt.addEventListener('click', startDive);
+      directPrompt.addEventListener('keydown', (e) => {
         if (e.code === 'Enter' || e.code === 'Space') {
           e.preventDefault();
           startDive();
@@ -138,23 +222,16 @@ async function bootstrap(): Promise<void> {
       return;
     }
     audio.unlock();
-    if (document.pointerLockElement !== canvas && canvas.requestPointerLock) {
-      try {
-        const res = canvas.requestPointerLock() as unknown as Promise<void> | undefined;
-        if (res && typeof res.catch === 'function') {
-          res.catch(() => {
-            // Ignore rejection
-          });
-        }
-      } catch {
-        // Ignore
-      }
-    }
+    requestCanvasPointerLock(canvas);
   });
 
   // --- Sculpted rigged diver model: awaited before the first frame renders ---
   const diverRig = await rigPromise;
   scene.add(diverRig.root);
+
+  if (level2) {
+    await level2.initBuddy(scene);
+  }
 
   // --- Animator, Diegetic Gear, Abyss Lighting, Volumetric Silt & Post-Processing ---
   const animator = new DiverAnimator(diverRig);
@@ -163,16 +240,39 @@ async function bootstrap(): Promise<void> {
   const siltSystem = new SiltSystem(scene);
   const postProcess = new PostProcessPipeline(renderer, scene, camera);
 
+  // Configure Level 2 (Jiudan North) 2m rain-runoff murk, tight ~1.0m over-shoulder pull-in & technical gas
+  if (level2) {
+    tpCamera.setTightPullInProfile(true);
+    tpCamera.yaw = level2.startYaw;
+    tpCamera.pitch = level2.startPitch;
+    abyssRig.applyRainMurkPreset(scene);
+    siltSystem.setFogDensity(0.34);
+    gearDisplay.setFogDensity(0.34);
+    gearDisplay.setDisplayStyle('lcd', 'TX 8/70');
+    controller.setGasMix({ name: 'TRIMIX', o2: 0.08, n2: 0.22, he: 0.70 }, 2400, 3000);
+    controller.setLevelCallbacks(
+      (slot) => level2!.handleGasSwitch(slot, controller, gearDisplay),
+      () => level2!.handleInteractPress(controller, gearDisplay)
+    );
+  }
+
   // Pre-allocated list of non-cave meshes hidden during the cave depth pre-pass
-  // (keeps soft-particle depth pre-pass to 2 draw calls: shaftMesh + siltFloorMesh -> total < 30 draw calls)
   const depthPrePassHideList: THREE.Object3D[] = [
     diverRig.root,
     siltSystem.mesh,
     gearDisplay.bubbleMesh,
     abyssRig.torchConeMesh,
     abyssRig.marineSnowMesh,
-    shaft.surfaceMesh,
   ];
+  if (sandboxShaft) {
+    depthPrePassHideList.push(sandboxShaft.surfaceMesh);
+  }
+  if (level1) {
+    depthPrePassHideList.push(...level1.depthPrePassHideList);
+  }
+  if (level2) {
+    depthPrePassHideList.push(...level2.getDepthPrePassHideObjects());
+  }
 
   // Bind torch controls, wall collision clink audio & silt-floor scrape puffs
   controller.setTorchCallbacks(
@@ -185,8 +285,9 @@ async function bootstrap(): Promise<void> {
       if (window.__btl) window.__btl.torchMode = abyssRig.torchMode;
     }
   );
-  collider.setOnWallContact((impactIntensity) => {
+  collider.setOnWallContact((impactIntensity, point) => {
     audio.triggerTankClink(impactIntensity);
+    level1?.onWallContact(impactIntensity, point);
   });
   collider.setOnSiltContact((impactIntensity, point) => {
     siltSystem.spawnScrapePuff(point, impactIntensity, controller.bodyForward);
@@ -234,6 +335,31 @@ async function bootstrap(): Promise<void> {
   };
   snapRigAndCamera(forceWrist);
 
+  if (level2) {
+    level2.update(0.016, controller, diverRig, animator, collider, abyssRig, gearDisplay);
+    snapRigAndCamera(forceWrist);
+    level2.syncPostAnimator(diverRig, abyssRig);
+  }
+
+  // --- Level 3 (Cenote Zacatón) runtime attach: AI clones, ropes, tanks, TankManager ---
+  if (level3) {
+    await level3.initRuntime({
+      scene,
+      renderer,
+      camera,
+      controller,
+      tpCamera,
+      diverRig,
+      animator,
+      gearDisplay,
+      abyssRig,
+      siltSystem,
+      audio,
+      snapRigAndCamera,
+    });
+    depthPrePassHideList.push(...level3.depthPrePassHideListExtras);
+  }
+
   // --- Resize Handling ---
   const handleResize = (): void => {
     const w = window.innerWidth;
@@ -273,12 +399,85 @@ async function bootstrap(): Promise<void> {
     dcsDamage: phys.dcsDamage,
     siltCount: siltSystem.activeCount,
     alive: phys.alive,
+    level: levelId,
+    ...(level2
+      ? {
+          m4Beat: level2.activeBeat,
+          ropeSnapped: level2.guideLine.ropeSnapped,
+          taoState: level2.getTaoState(),
+          gasMix: controller.tank.gas.name,
+          holdingRope: level2.holdingRope,
+          wallSearching: level2.wallSearching,
+          towingTao: level2.towingTao,
+          endingBranch: level2.getEndingBranch(),
+          debriefVisible: level2.ending.isVisible,
+        }
+      : {}),
+    ...(level3
+      ? {
+          levelId: LEVEL3_CONFIG.id,
+          beat: level3.beat,
+          gasMix: level3.getTankManager()?.getActiveGasLabel() ?? controller.tank.gas.name,
+          freeFlowActive: level3.getTankManager()?.freeFlowActive ?? false,
+          valveOpen: level3.getTankManager()?.valveOpen ?? true,
+        }
+      : {}),
   };
   window.__btl = debugState;
 
+  let fpsSmoothed = 60;
   let debugPaused = false;
+  let lastTimeMs = performance.now();
+  let accumulator = 0;
+  let elapsedSec = 0;
 
-  // --- Headless / QA Debug Hooks ---
+  const syncDebugState = (): void => {
+    debugState.position.x = Number(controller.position.x.toFixed(3));
+    debugState.position.y = Number(controller.position.y.toFixed(3));
+    debugState.position.z = Number(controller.position.z.toFixed(3));
+    debugState.cameraMode = tpCamera.mode;
+    debugState.psi = Math.round(controller.tank.psi);
+    debugState.fps = Math.round(fpsSmoothed);
+    debugState.depthFt = Number(phys.depthFt.toFixed(1));
+    debugState.voidDread = Number(tpCamera.voidDread.toFixed(3));
+    debugState.panic = Number(phys.panic.toFixed(3));
+    debugState.heartRateBpm = Math.round(phys.heartRateBpm);
+    debugState.torchMode = abyssRig.torchMode;
+    debugState.drawCalls = renderer.info.render.calls;
+    debugState.co2Load = Number(phys.co2Load.toFixed(3));
+    debugState.narcosis = Number(phys.narcosis.toFixed(3));
+    debugState.oxToxLoad = Number(phys.oxToxLoad.toFixed(3));
+    debugState.hpns = Number(phys.hpns.toFixed(3));
+    debugState.decoCeilingFt = Number(phys.decoCeilingFt.toFixed(1));
+    debugState.decoRemainingSec = Math.round(phys.decoRemainingSec);
+    debugState.dcsDamage = Number(phys.dcsDamage.toFixed(3));
+    debugState.siltCount = siltSystem.activeCount;
+    debugState.alive = phys.alive;
+    debugState.level = levelId;
+
+    if (level2) {
+      debugState.m4Beat = level2.activeBeat;
+      debugState.ropeSnapped = level2.guideLine.ropeSnapped;
+      debugState.taoState = level2.getTaoState();
+      debugState.gasMix = controller.tank.gas.name;
+      debugState.holdingRope = level2.holdingRope;
+      debugState.wallSearching = level2.wallSearching;
+      debugState.towingTao = level2.towingTao;
+      debugState.endingBranch = level2.getEndingBranch();
+      debugState.debriefVisible = level2.ending.isVisible;
+    }
+
+    if (level3) {
+      const tm = level3.getTankManager();
+      debugState.levelId = LEVEL3_CONFIG.id;
+      debugState.beat = level3.beat;
+      debugState.gasMix = tm?.getActiveGasLabel() ?? controller.tank.gas.name;
+      debugState.freeFlowActive = tm?.freeFlowActive ?? false;
+      debugState.valveOpen = tm?.valveOpen ?? true;
+    }
+  };
+
+  // --- Headless / QA Debug Hooks (M2 + M3 + M4 + M5) ---
   const debugApi: BtlDebugApi = {
     setPsi(psi: number): void {
       controller.setPsi(psi);
@@ -290,18 +489,27 @@ async function bootstrap(): Promise<void> {
       siltSystem.spawnAtDiver(controller.position, abyssRig.activeTorchDir, count);
     },
     teleportToSiltFloor(): void {
-      controller.teleportTo(
-        shaft.siltTeleportPos.x,
-        shaft.siltTeleportPos.y,
-        shaft.siltTeleportPos.z
-      );
-      tpCamera.yaw = shaft.siltTeleportYaw;
-      tpCamera.pitch = shaft.siltTeleportPitch;
-      controller.bodyForward.set(
-        -Math.sin(shaft.siltTeleportYaw),
-        0,
-        -Math.cos(shaft.siltTeleportYaw)
-      );
+      if (sandboxShaft) {
+        controller.teleportTo(
+          sandboxShaft.siltTeleportPos.x,
+          sandboxShaft.siltTeleportPos.y,
+          sandboxShaft.siltTeleportPos.z
+        );
+        tpCamera.yaw = sandboxShaft.siltTeleportYaw;
+        tpCamera.pitch = sandboxShaft.siltTeleportPitch;
+        controller.bodyForward.set(
+          -Math.sin(sandboxShaft.siltTeleportYaw),
+          0,
+          -Math.cos(sandboxShaft.siltTeleportYaw)
+        );
+      } else if (level1) {
+        controller.teleportTo(0.0, -34.2, 2.5);
+        tpCamera.yaw = 0.0;
+        tpCamera.pitch = -0.18;
+        controller.bodyForward.set(0, 0, -1);
+      } else {
+        return;
+      }
       snapRigAndCamera(controller.wristZoomHeld);
     },
     setTorchMode(mode: TorchMode): void {
@@ -334,7 +542,65 @@ async function bootstrap(): Promise<void> {
     getBubbleCount(): number {
       return gearDisplay.bubbleMesh.count;
     },
+    m4Beat: level2
+      ? (beat: M4BeatId): void => {
+          dismissStartOverlay();
+          level2!.jumpToBeat(
+            beat,
+            controller,
+            tpCamera,
+            diverRig,
+            animator,
+            collider,
+            abyssRig,
+            gearDisplay,
+            snapRigAndCamera
+          );
+          syncDebugState();
+        }
+      : undefined,
+    m5: level3
+      ? {
+          jump(beat: ZacatonBeat): void {
+            dismissStartOverlay();
+            level3?.jumpToBeat(beat, true);
+            syncDebugState();
+          },
+          setGas(slot: 1 | 2 | 3): void {
+            level3?.handleGasSwitch(slot);
+            syncDebugState();
+          },
+          setValveOpen(open: boolean): void {
+            level3?.getTankManager()?.setDebugValveOpen(open);
+            syncDebugState();
+          },
+          triggerDebrief(survived = true): void {
+            level3?.triggerDebrief(survived);
+          },
+          getBeat(): ZacatonBeat {
+            return level3 ? level3.beat : 'feeder';
+          },
+        }
+      : undefined,
   };
+
+  if (level1) {
+    level1.bindSystems({
+      controller,
+      tpCamera,
+      diverRig,
+      animator,
+      abyssRig,
+      siltSystem,
+      audio,
+      collider,
+      snapRigAndCamera,
+      setPaused: (p) => debugApi.setPaused?.(p),
+      dismissStartOverlay,
+    });
+    debugApi.m3 = level1.createDebugApi();
+  }
+
   window.__btlDebug = debugApi;
 
   // --- Fixed 60 Hz Physics Accumulator Loop + Render Interpolation ---
@@ -349,10 +615,7 @@ async function bootstrap(): Promise<void> {
     painPulse: 0,
   };
 
-  let lastTimeMs = performance.now();
-  let accumulator = 0;
-  let elapsedSec = 0;
-  let fpsSmoothed = 60;
+  lastTimeMs = performance.now();
 
   const tick = (nowMs: number): void => {
     requestAnimationFrame(tick);
@@ -388,6 +651,12 @@ async function bootstrap(): Promise<void> {
       interpPos.lerpVectors(controller.previousPosition, controller.position, alpha);
       diverRig.root.position.copy(interpPos);
 
+      // 2b. Step Level 2 (Jiudan North) GuideLineSystem, Tao BuddyAI & IK overrides before animator
+      if (level2) {
+        diverRig.root.updateMatrixWorld(true);
+        level2.update(frameDt, controller, diverRig, animator, collider, abyssRig, gearDisplay);
+      }
+
       // 3. Update articulated diver procedural animation & world fin-tip / torch trackers
       const rayRange = THREE.MathUtils.lerp(18.0, 13.0, tpCamera.voidDread);
       tpCamera.getCameraRayTarget(camRayTarget, rayRange);
@@ -395,6 +664,11 @@ async function bootstrap(): Promise<void> {
 
       // 4. Raycast 2.0m downward from animated fin tips on kick strokes -> volumetric silt billows
       siltSystem.processFinKicks(diverRig, collider, animator.kickEvents, controller.bodyForward);
+
+      // 4b. Step Level 3 (Cenote Zacatón) beat state machine, AI divers, ropes, free-flow & dynamic fog
+      if (level3) {
+        level3.update(frameDt, collider);
+      }
 
       // 5. Update dynamic third-person camera (Explore / TightTunnel / VoidDread / WristZoom)
       diverRig.getWristCameraTargets(wristCamPos, wristLookAt);
@@ -406,8 +680,11 @@ async function bootstrap(): Promise<void> {
         wristCamPos,
         wristLookAt
       );
+      if (level3) {
+        level3.syncPostCamera();
+      }
 
-      // Gently boost wrist analog phosphor glow when zoomed in so gauges read cleanly in total dark
+      // Gently boost wrist analog/LCD phosphor glow when zoomed in so gauges read cleanly in total dark
       const targetConsoleEmissive = controller.wristZoomHeld ? 0.96 : 0.52;
       diverRig.wristDisplayMaterial.emissiveIntensity +=
         (targetConsoleEmissive - diverRig.wristDisplayMaterial.emissiveIntensity) *
@@ -426,7 +703,10 @@ async function bootstrap(): Promise<void> {
       );
     }
 
-    // 7. Update abyss lighting, volumetric beam cone & torch-lit marine snow
+    // 7. Update Level 1 choreography (Sunbeam, Cloud Cut, Buddies, False Mirrors)
+    level1?.update(frameDt, elapsedSec, camera, debugPaused);
+
+    // 8. Update abyss lighting, volumetric beam cone & torch-lit marine snow
     abyssRig.update(
       elapsedSec,
       camera,
@@ -435,7 +715,12 @@ async function bootstrap(): Promise<void> {
       tpCamera.getWristBlend()
     );
 
-    // 8. Sync torch cone & step volumetric silt cloud billows
+    // 8b. Sync Tao's dynamic yellow long-hose endpoints & torch uniforms on exact current-frame bone poses
+    if (level2) {
+      level2.syncPostAnimator(diverRig, abyssRig);
+    }
+
+    // 9. Sync torch cone & step volumetric silt cloud billows
     siltSystem.setTorchState(
       abyssRig.activeTorchPos,
       abyssRig.activeTorchDir,
@@ -445,16 +730,17 @@ async function bootstrap(): Promise<void> {
     if (!debugPaused) {
       siltSystem.update(frameDt, camera);
 
-      // 9. Update procedural Web Audio (regulator hiss, low-PSI wheeze, CO2 thump, narcosis LP, oxtox ring, void drone)
+      // 10. Update procedural Web Audio (regulator hiss, low-PSI wheeze, CO2 thump, narcosis LP, oxtox ring, void drone)
       audio.update(
         frameDt,
         controller.physiologySim,
         controller.tank.psi,
-        tpCamera.voidDread
+        tpCamera.voidDread,
+        level3 ? level3.isCeilingTrapped() : false
       );
     }
 
-    // 10. Render frame (optional opaque depth pre-pass for soft silt particles + MSAA EffectComposer)
+    // 11. Render frame (optional opaque depth pre-pass for soft silt particles + MSAA EffectComposer)
     renderer.info.reset();
 
     if (siltSystem.activeCount > 0) {
@@ -474,36 +760,123 @@ async function bootstrap(): Promise<void> {
     postUniforms.time = elapsedSec;
     postUniforms.narcosis = phys.narcosis;
     postUniforms.hpns = phys.hpns;
-    postUniforms.blackout = controller.physiologySim.blackoutFactor;
+    postUniforms.blackout = level2
+      ? Math.max(controller.physiologySim.blackoutFactor, level2.getMicroBlackoutBoost())
+      : controller.physiologySim.blackoutFactor;
     postUniforms.painPulse = controller.physiologySim.painPulse;
     postProcess.setUniforms(postUniforms);
     postProcess.render();
 
-    // 11. Update window.__btl without heap allocations
-    debugState.position.x = Number(controller.position.x.toFixed(3));
-    debugState.position.y = Number(controller.position.y.toFixed(3));
-    debugState.position.z = Number(controller.position.z.toFixed(3));
-    debugState.cameraMode = tpCamera.mode;
-    debugState.psi = Math.round(controller.tank.psi);
-    debugState.fps = Math.round(fpsSmoothed);
-    debugState.depthFt = Number(phys.depthFt.toFixed(1));
-    debugState.voidDread = Number(tpCamera.voidDread.toFixed(3));
-    debugState.panic = Number(phys.panic.toFixed(3));
-    debugState.heartRateBpm = Math.round(phys.heartRateBpm);
-    debugState.torchMode = abyssRig.torchMode;
-    debugState.drawCalls = renderer.info.render.calls;
-    debugState.co2Load = Number(phys.co2Load.toFixed(3));
-    debugState.narcosis = Number(phys.narcosis.toFixed(3));
-    debugState.oxToxLoad = Number(phys.oxToxLoad.toFixed(3));
-    debugState.hpns = Number(phys.hpns.toFixed(3));
-    debugState.decoCeilingFt = Number(phys.decoCeilingFt.toFixed(1));
-    debugState.decoRemainingSec = Math.round(phys.decoRemainingSec);
-    debugState.dcsDamage = Number(phys.dcsDamage.toFixed(3));
-    debugState.siltCount = siltSystem.activeCount;
-    debugState.alive = phys.alive;
+    // 12. Update window.__btl without heap allocations
+    syncDebugState();
   };
 
   requestAnimationFrame(tick);
+}
+
+async function bootstrap(): Promise<void> {
+  const canvas = document.getElementById('app-canvas') as HTMLCanvasElement | null;
+  const startOverlay = document.getElementById('start-overlay') as HTMLDivElement | null;
+  const directPrompt = document.getElementById('direct-start-prompt') as HTMLDivElement | null;
+  const directLevelLabel = document.getElementById('direct-start-level') as HTMLDivElement | null;
+  const diveSelectMenu = document.getElementById('dive-select-menu') as HTMLDivElement | null;
+  const loadingStatus = document.getElementById('dive-loading-status') as HTMLDivElement | null;
+
+  if (!canvas) {
+    throw new Error('Missing #app-canvas element');
+  }
+
+  const params = new URLSearchParams(window.location.search);
+  const requestedLevel = parseRequestedLevel(params);
+
+  // Direct query-param routing (?level=1|2|3|0, ?sandbox=1, ?wrist=1, ?look=down)
+  if (requestedLevel !== null) {
+    await launchLevel(
+      requestedLevel,
+      canvas,
+      startOverlay,
+      directPrompt,
+      directLevelLabel,
+      params,
+      null,
+      false
+    );
+    return;
+  }
+
+  // Default route (no query param): stark atmospheric title & dive-select screen
+  // Preload shared cave_diver.glb in background while player chooses a dive
+  void DiverRig.loadRawTemplate().catch(() => {
+    // Will retry / surface cleanly when launchLevel runs
+  });
+
+  if (!diveSelectMenu) {
+    // Fallback to Level 1 if DOM menu was omitted
+    await launchLevel(1, canvas, startOverlay, directPrompt, directLevelLabel, params, null, false);
+    return;
+  }
+
+  diveSelectMenu.classList.add('active');
+  const buttons = Array.from(
+    diveSelectMenu.querySelectorAll<HTMLButtonElement>('button[data-level]')
+  );
+
+  let launching = false;
+  const onSelectDive = (levelId: LevelSelection): void => {
+    if (launching) return;
+    launching = true;
+
+    for (const btn of buttons) {
+      btn.disabled = true;
+    }
+    if (loadingStatus) {
+      loadingStatus.textContent = 'descending...';
+    }
+
+    // Unlock audio and request pointer lock synchronously inside the user gesture
+    const unlockedAudio = new ProceduralDiveAudio();
+    unlockedAudio.unlock();
+    requestCanvasPointerLock(canvas);
+
+    // Sync URL query param so [ R ] RESTART DIVE reloads the chosen dive cleanly
+    const nextUrl =
+      levelId === 0
+        ? `${window.location.pathname}?sandbox=1`
+        : `${window.location.pathname}?level=${levelId}`;
+    try {
+      window.history.replaceState(null, '', nextUrl);
+    } catch {
+      // Ignore history restrictions in sandboxed iframes
+    }
+
+    void launchLevel(
+      levelId,
+      canvas,
+      startOverlay,
+      directPrompt,
+      directLevelLabel,
+      params,
+      unlockedAudio,
+      true
+    ).catch((err: unknown) => {
+      console.error('BELOW THE LINE failed to launch level', err);
+      launching = false;
+      for (const btn of buttons) {
+        btn.disabled = false;
+      }
+      if (loadingStatus) {
+        loadingStatus.textContent = 'failed to load dive — retry';
+      }
+    });
+  };
+
+  for (const btn of buttons) {
+    btn.addEventListener('click', () => {
+      const raw = btn.getAttribute('data-level');
+      const parsed = raw === '0' ? 0 : raw === '1' ? 1 : raw === '2' ? 2 : raw === '3' ? 3 : 1;
+      onSelectDive(parsed);
+    });
+  }
 }
 
 bootstrap().catch((err: unknown) => {

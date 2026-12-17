@@ -369,6 +369,10 @@ export class SiltSystem {
     return this.rngState / 4294967295;
   }
 
+  public setFogDensity(density: number): void {
+    this.uniforms.uFogDensity.value = density;
+  }
+
   public setSceneDepthTexture(
     depthTex: THREE.DepthTexture | null,
     widthPx: number,
@@ -510,6 +514,54 @@ export class SiltSystem {
     this.active.fill(0);
     this.activeCount = 0;
     this.mesh.count = 0;
+  }
+
+  /**
+   * Spawns billowing silt plumes from external sources such as panicking AI teammates.
+   */
+  public spawnWorldBillows(
+    origin: THREE.Vector3,
+    direction: THREE.Vector3,
+    count: number,
+    intensity = 1.15,
+    preAgeSec = 0,
+    spreadRadius = 2.4
+  ): void {
+    const clamped = Math.max(1, Math.min(80, Math.round(count)));
+    this.forwardScratch.copy(direction);
+    if (this.forwardScratch.lengthSq() < 1e-5) {
+      this.forwardScratch.set(0, 0, -1);
+    } else {
+      this.forwardScratch.normalize();
+    }
+
+    for (let k = 0; k < clamped; k++) {
+      const slot = this.allocateSlot();
+      const s3 = slot * 3;
+      const angle = this.rand() * Math.PI * 2;
+      const radius = 0.25 + this.rand() * spreadRadius;
+      const vert = (this.rand() - 0.35) * 2.2;
+      const fwd = (this.rand() - 0.2) * spreadRadius * 0.9;
+
+      this.active[slot] = 1;
+      this.age[slot] = preAgeSec > 0 ? preAgeSec * (0.55 + this.rand() * 0.7) : 0.0;
+      this.lifetime[slot] = 135.0 + this.rand() * 55.0;
+
+      this.pos[s3] = origin.x + Math.cos(angle) * radius + this.forwardScratch.x * fwd;
+      this.pos[s3 + 1] = origin.y + vert;
+      this.pos[s3 + 2] = origin.z + Math.sin(angle) * radius + this.forwardScratch.z * fwd;
+
+      this.vel[s3] = (Math.cos(angle) * 0.28 + this.forwardScratch.x * 0.22) * intensity;
+      this.vel[s3 + 1] = (0.14 + this.rand() * 0.24) * intensity;
+      this.vel[s3 + 2] = (Math.sin(angle) * 0.28 + this.forwardScratch.z * 0.22) * intensity;
+
+      this.seedX[slot] = this.rand();
+      this.seedY[slot] = this.rand();
+      this.densityWeight[slot] = (0.78 + this.rand() * 0.45) * Math.min(1.25, intensity);
+      this.rotAngle[slot] = this.rand() * Math.PI * 2;
+      this.rotSpeed[slot] = (this.rand() - 0.5) * 0.18;
+      this.scaleMult[slot] = 0.85 + this.rand() * 0.42;
+    }
   }
 
   private spawnBillowsAt(

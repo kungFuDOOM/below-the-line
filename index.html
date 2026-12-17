@@ -3,6 +3,15 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta
+      name="description"
+      content="BELOW THE LINE — Deep cave-diving survival across three historical descents: The Shaft (1973), Jiudan North (2014), and Cenote Zacatón (1994)."
+    />
+    <meta property="og:title" content="BELOW THE LINE" />
+    <meta
+      property="og:description"
+      content="Deep cave-diving survival across three historical descents: The Shaft (1973), Jiudan North (2014), and Cenote Zacatón (1994)."
+    />
     <link rel="icon" href="data:," />
     <title>BELOW THE LINE</title>
     <style>
@@ -40,11 +49,10 @@
         flex-direction: column;
         align-items: center;
         justify-content: center;
-        gap: 1.25rem;
-        background-color: rgba(0, 0, 0, 0.72);
-        cursor: pointer;
+        padding: 2rem 1.5rem;
+        background: radial-gradient(circle at 50% 24%, rgba(11, 22, 26, 0.78) 0%, rgba(0, 0, 0, 0.96) 68%, #000000 100%);
         z-index: 10;
-        transition: opacity 0.65s ease;
+        transition: opacity 0.55s ease;
       }
 
       #start-overlay.hidden {
@@ -52,7 +60,22 @@
         pointer-events: none;
       }
 
-      #start-overlay h1 {
+      #direct-start-prompt {
+        display: none;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        gap: 1.1rem;
+        cursor: pointer;
+        width: 100%;
+        height: 100%;
+      }
+
+      #direct-start-prompt.active {
+        display: flex;
+      }
+
+      #direct-start-prompt h1 {
         font-size: clamp(1.35rem, 3vw, 2.2rem);
         font-weight: 400;
         letter-spacing: 0.42em;
@@ -60,20 +83,229 @@
         color: #e2e6e4;
       }
 
-      #start-overlay p {
-        font-size: 0.85rem;
+      #direct-start-level {
+        font-size: 0.78rem;
+        letter-spacing: 0.28em;
+        padding-left: 0.28em;
+        text-transform: uppercase;
+        color: #8ea5a0;
+      }
+
+      #direct-start-prompt p.cta {
+        font-size: 0.82rem;
         letter-spacing: 0.24em;
         padding-left: 0.24em;
         text-transform: lowercase;
-        color: #7d8986;
+        color: #6b7976;
+        margin-top: 0.4rem;
+      }
+
+      #dive-select-menu {
+        display: none;
+        flex-direction: column;
+        align-items: center;
+        width: min(560px, 100%);
+        gap: 2rem;
+      }
+
+      #dive-select-menu.active {
+        display: flex;
+      }
+
+      .btl-header {
+        text-align: center;
+        display: flex;
+        flex-direction: column;
+        gap: 0.7rem;
+      }
+
+      .btl-header h1 {
+        font-size: clamp(1.5rem, 3.6vw, 2.35rem);
+        font-weight: 400;
+        letter-spacing: 0.44em;
+        padding-left: 0.44em;
+        color: #e4e9e7;
+      }
+
+      .btl-header p {
+        font-size: 0.74rem;
+        letter-spacing: 0.22em;
+        padding-left: 0.22em;
+        text-transform: uppercase;
+        color: #677774;
+      }
+
+      .btl-dive-list {
+        width: 100%;
+        display: flex;
+        flex-direction: column;
+        border-top: 1px solid #1b2422;
+      }
+
+      .btl-dive-btn {
+        appearance: none;
+        width: 100%;
+        background: transparent;
+        border: none;
+        border-bottom: 1px solid #1b2422;
+        padding: 1.05rem 0.9rem;
+        text-align: left;
+        color: #cfd8d4;
+        font-family: inherit;
+        cursor: pointer;
+        display: grid;
+        grid-template-columns: 2.6rem 1fr auto;
+        align-items: baseline;
+        gap: 0.9rem;
+        transition: background-color 0.18s ease, border-color 0.18s ease, color 0.18s ease;
+      }
+
+      .btl-dive-btn:hover,
+      .btl-dive-btn:focus-visible {
+        outline: none;
+        background-color: rgba(24, 42, 46, 0.36);
+        border-bottom-color: #36504d;
+        color: #f1f6f4;
+      }
+
+      .btl-dive-btn:disabled {
+        opacity: 0.45;
+        cursor: wait;
+      }
+
+      .btl-dive-num {
+        font-size: 0.76rem;
+        letter-spacing: 0.16em;
+        color: #5b7370;
+      }
+
+      .btl-dive-main {
+        display: flex;
+        flex-direction: column;
+        gap: 0.28rem;
+      }
+
+      .btl-dive-title {
+        font-size: 0.98rem;
+        letter-spacing: 0.22em;
+        text-transform: uppercase;
+        color: #e4ebe8;
+      }
+
+      .btl-dive-meta {
+        font-size: 0.72rem;
+        letter-spacing: 0.1em;
+        color: #748480;
+      }
+
+      .btl-dive-depth {
+        font-size: 0.76rem;
+        letter-spacing: 0.14em;
+        color: #8aa39f;
+        white-space: nowrap;
+      }
+
+      .btl-footer {
+        width: 100%;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        gap: 1.15rem;
+      }
+
+      .btl-sandbox-btn {
+        appearance: none;
+        background: transparent;
+        border: 1px solid #1e2826;
+        padding: 0.52rem 1.05rem;
+        color: #6b7b78;
+        font-family: inherit;
+        font-size: 0.7rem;
+        letter-spacing: 0.2em;
+        text-transform: uppercase;
+        cursor: pointer;
+        transition: border-color 0.18s ease, color 0.18s ease;
+      }
+
+      .btl-sandbox-btn:hover,
+      .btl-sandbox-btn:focus-visible {
+        outline: none;
+        border-color: #46605c;
+        color: #c7d4d0;
+      }
+
+      .btl-controls-hint {
+        font-size: 0.66rem;
+        line-height: 1.75;
+        letter-spacing: 0.11em;
+        text-align: center;
+        color: #4b5956;
+        max-width: 500px;
+      }
+
+      #dive-loading-status {
+        min-height: 1rem;
+        font-size: 0.72rem;
+        letter-spacing: 0.22em;
+        text-transform: lowercase;
+        color: #7fa2a0;
       }
     </style>
   </head>
   <body>
     <canvas id="app-canvas"></canvas>
-    <div id="start-overlay" role="button" tabindex="0" aria-label="Click to dive">
-      <h1>BELOW THE LINE</h1>
-      <p>click to dive</p>
+    <div id="start-overlay" aria-label="BELOW THE LINE">
+      <div id="direct-start-prompt" role="button" tabindex="0" aria-label="Click to dive">
+        <h1>BELOW THE LINE</h1>
+        <div id="direct-start-level"></div>
+        <p class="cta">click to dive</p>
+      </div>
+
+      <div id="dive-select-menu" aria-label="Select dive">
+        <div class="btl-header">
+          <h1>BELOW THE LINE</h1>
+          <p>three historical descents · zero hud</p>
+        </div>
+
+        <div class="btl-dive-list">
+          <button type="button" class="btl-dive-btn" data-level="1">
+            <span class="btl-dive-num">01</span>
+            <span class="btl-dive-main">
+              <span class="btl-dive-title">THE SHAFT</span>
+              <span class="btl-dive-meta">Mount Gambier, Australia · 1973 · Air</span>
+            </span>
+            <span class="btl-dive-depth">180 FT</span>
+          </button>
+
+          <button type="button" class="btl-dive-btn" data-level="2">
+            <span class="btl-dive-num">02</span>
+            <span class="btl-dive-main">
+              <span class="btl-dive-title">JIUDAN NORTH</span>
+              <span class="btl-dive-meta">Guangxi, China · 2014 · Trimix · 2m Murk</span>
+            </span>
+            <span class="btl-dive-depth">538 FT</span>
+          </button>
+
+          <button type="button" class="btl-dive-btn" data-level="3">
+            <span class="btl-dive-num">03</span>
+            <span class="btl-dive-main">
+              <span class="btl-dive-title">CENOTE ZACATÓN</span>
+              <span class="btl-dive-meta">Tamaulipas, Mexico · 1994 · Multi-Gas</span>
+            </span>
+            <span class="btl-dive-depth">925 FT</span>
+          </button>
+        </div>
+
+        <div class="btl-footer">
+          <button type="button" class="btl-sandbox-btn" data-level="0">
+            SANDBOX // THALASSOPHOBIA SHAFT
+          </button>
+          <div id="dive-loading-status" aria-live="polite"></div>
+          <div class="btl-controls-hint">
+            WASD swim · SHIFT flutter · C calm breath · SPACE / CTRL bcd · Q wrist gauge · F / B torch · E interact · 1 / 2 / 3 gas
+          </div>
+        </div>
+      </div>
     </div>
     <script type="module" src="/src/main.ts"></script>
   </body>

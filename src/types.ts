@@ -71,6 +71,65 @@ export interface PhysiologyOverrides {
   alive?: boolean;
 }
 
+export type M3BeatName = 'sunbeam' | 'dropoff' | 'mirror' | 'cloudcut' | 'debrief';
+
+export interface M3DebugApi {
+  jump(beat: M3BeatName): void;
+  triggerCloudCut(): void;
+  triggerMirrorBonk(): void;
+  getState(): {
+    beat: string;
+    sunIntensity: number;
+    cloudCutTriggered: boolean;
+    primaryLanternBroken: boolean;
+    outcome: 'active' | 'survived' | 'dead';
+    buddies: { name: string; mode: string; visible: boolean }[];
+  };
+}
+
+export type M4BeatId =
+  | 'murk'
+  | 'snapped'
+  | 'tow'
+  | 'drift'
+  | 'debriefB'
+  | 'blackoutA';
+
+export type TaoState =
+  | 'descending'
+  | 'trapped_neck_signal'
+  | 'towed'
+  | 'drifting_limp'
+  | 'gone';
+
+export type ZacatonBeat = 'feeder' | 'ropes' | 'hpns' | 'freeflow' | 'deco';
+
+export interface DiveInertiaProfile {
+  linearDragMult: number;
+  thrustMult: number;
+  rotationalRateMult: number;
+  inputLagRate: number;
+}
+
+export interface WristLcdTelemetry {
+  gasMixLabel: string;
+  gasSlot: number;
+  promptText: string;
+  promptSeverity: 'info' | 'warn' | 'danger' | 'clear';
+  isFreeFlowing: boolean;
+  valveOpen: boolean;
+  decoClear: boolean;
+  maxDepthScaleFt: number;
+}
+
+export interface BtlM5DebugApi {
+  jump(beat: ZacatonBeat): void;
+  setGas(slot: 1 | 2 | 3): void;
+  setValveOpen(open: boolean): void;
+  triggerDebrief(survived?: boolean): void;
+  getBeat(): ZacatonBeat;
+}
+
 export interface BtlDebugState {
   position: { x: number; y: number; z: number };
   cameraMode: CameraMode;
@@ -91,6 +150,23 @@ export interface BtlDebugState {
   dcsDamage: number;
   siltCount: number;
   alive: boolean;
+  // Unified level telemetry (M3 / M4 / M5)
+  level?: number;
+  levelId?: string;
+  gasMix?: string;
+  // Milestone 4 — Level 2 (Jiudan North)
+  m4Beat?: string;
+  ropeSnapped?: boolean;
+  taoState?: TaoState;
+  holdingRope?: boolean;
+  wallSearching?: boolean;
+  towingTao?: boolean;
+  endingBranch?: 'none' | 'A' | 'B';
+  debriefVisible?: boolean;
+  // Milestone 5 — Level 3 (Cenote Zacatón)
+  beat?: ZacatonBeat;
+  freeFlowActive?: boolean;
+  valveOpen?: boolean;
 }
 
 export interface BtlDebugApi {
@@ -106,4 +182,7 @@ export interface BtlDebugApi {
   isRedStrobeOn?(): boolean;
   isWristDecoLedOn?(): boolean;
   getBubbleCount?(): number;
+  m3?: M3DebugApi;
+  m4Beat?(beat: M4BeatId): void;
+  m5?: BtlM5DebugApi;
 }

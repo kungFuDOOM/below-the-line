@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { clone as cloneSkinnedObject } from 'three/addons/utils/SkeletonUtils.js';
 import diverModelUrl from '../assets/models/cave_diver.glb?url';
 import { getSharedDiverTextures } from './DiverTextures';
 
@@ -107,7 +108,7 @@ function buildBeveledBlock(
   return geo;
 }
 
-interface SharedDiverLightUniforms {
+export interface SharedDiverLightUniforms {
   uTorchSpillPos: { value: THREE.Vector3 };
   uTorchDir: { value: THREE.Vector3 };
   uTorchSpillColor: { value: THREE.Color };
@@ -119,7 +120,7 @@ interface SharedDiverLightUniforms {
   uBeamScatterPos: { value: THREE.Vector3 };
 }
 
-interface RimShaderOptions {
+export interface RimShaderOptions {
   rimHex: number;
   rimStrength: number;
   rimPower: number;
@@ -161,7 +162,7 @@ interface RimShaderOptions {
  * local torch/console bounce spill + procedural brushed-metal reflection/anisotropic streaks
  * directly into opaque MeshStandardMaterial / MeshPhysicalMaterial (leaves abyss #000000 untouched).
  */
-function applyDiverRimShader(
+export function applyDiverRimShader(
   mat: THREE.MeshStandardMaterial | THREE.MeshPhysicalMaterial,
   shared: SharedDiverLightUniforms,
   opts: RimShaderOptions
@@ -466,7 +467,7 @@ if ( uConsoleSpillStrength > 0.001 ) {
   };
 }
 
-interface ModelRegionShading {
+export interface ModelRegionShading {
   /** Output brightness scale reached on the legs/fins behind the hips, so the near legs recede behind the torso. */
   legScale?: number;
 }
@@ -475,7 +476,7 @@ interface ModelRegionShading {
  * Chains a small bind-space (pre-skinning) region shading pass onto a model material that already
  * carries the diver rim shader. Bind-space masks follow the skinned surface exactly through any pose.
  */
-function applyModelRegionShading(mat: THREE.MeshStandardMaterial, opts: ModelRegionShading): void {
+export function applyModelRegionShading(mat: THREE.MeshStandardMaterial, opts: ModelRegionShading): void {
   const prevCompile = mat.onBeforeCompile;
   const prevKey = mat.customProgramCacheKey();
   const tag = `${opts.legScale !== undefined ? 'l' : ''}`;
@@ -511,7 +512,7 @@ outgoingLight *= btlRegionScale;
 }
 
 /** Skin joint names in the cave_diver.glb armature (identical to the animator's rig joints). */
-const BONE_NAMES = [
+export const BONE_NAMES = [
   'RootBone',
   'TorsoPivot',
   'HeadPivot',
@@ -526,22 +527,287 @@ const BONE_NAMES = [
   'RightKnee',
   'RightAnkle',
 ] as const;
-type DiverBoneName = (typeof BONE_NAMES)[number];
+export type DiverBoneName = (typeof BONE_NAMES)[number];
 
 /** rig.root-space z of the model's hips (its RootBone): centres the torso on the rig origin. */
-const MODEL_HIP_Z = 0.27;
+export const MODEL_HIP_Z = 0.27;
 /** Subtle head lift / scale on HeadPivot so the hooded head reads cleanly above the twinset manifold. */
-const HEAD_RAISE_Y = 0.018;
-const HEAD_SCALE = 1.07;
+export const HEAD_RAISE_Y = 0.018;
+export const HEAD_SCALE = 1.07;
+
+export interface ClonedAiDiver {
+  root: THREE.Group;
+  bones: Record<DiverBoneName, THREE.Bone>;
+  torchMount: THREE.Object3D;
+  slateMount: THREE.Object3D;
+  lightUniforms: SharedDiverLightUniforms;
+  updateLightUniforms: (torchStrength: number) => void;
+}
 
 export class DiverRig {
+  private static templatePromise: Promise<THREE.Group> | null = null;
+
+  /**
+   * Loads and caches the raw cave_diver.glb scene once so player & AI buddies share parsed geometry/textures.
+   */
+  public static loadRawTemplate(): Promise<THREE.Group> {
+    if (!DiverRig.templatePromise) {
+      DiverRig.templatePromise = new GLTFLoader()
+        .loadAsync(diverModelUrl)
+        .then((gltf) => gltf.scene);
+    }
+    return DiverRig.templatePromise;
+  }
+
+  /**
+   * Loads cave_diver.glb once and returns a fresh SkeletonUtils.clone with cloned materials
+   * so player and AI buddies share the single asset fetch with independent skeletons and materials.
+   */
+  public static async cloneModel(): Promise<THREE.Object3D> {
+    const template = await DiverRig.loadRawTemplate();
+    const cloned = cloneSkinnedObject(template);
+    cloned.traverse((obj) => {
+      const mesh = obj as THREE.Mesh;
+      if (!mesh.isMesh) return;
+      if (Array.isArray(mesh.material)) {
+        mesh.material = mesh.material.map((m) => m.clone());
+      } else if (mesh.material) {
+        mesh.material = mesh.material.clone();
+      }
+    });
+    return cloned;
+  }
+
   /**
    * Loads the sculpted, rigged cave-diver GLB (CC-BY-4.0 "Scuba Diver" by turelljc, adapted) and
    * builds the rig around its own skeleton. Resolve this before the first rendered frame.
    */
   public static async load(): Promise<DiverRig> {
-    const gltf = await new GLTFLoader().loadAsync(diverModelUrl);
-    return new DiverRig(gltf.scene);
+    const model = await DiverRig.cloneModel();
+    return new DiverRig(model);
+  }
+
+  /**
+   * Creates an articulated AI diver clone (Legend / Support Diver) from the exact same cached
+   * cave_diver.glb via SkeletonUtils.clone — zero extra network fetches, zero shadow draws, zero primitives.
+   */
+  public static async createAiClone(name = 'AiDiver'): Promise<ClonedAiDiver> {
+    const template = await DiverRig.loadRawTemplate();
+    const model = cloneSkinnedObject(template);
+    const root = new THREE.Group();
+    root.name = name;
+
+    const bones = {} as Record<DiverBoneName, THREE.Bone>;
+    for (const bName of BONE_NAMES) {
+      const obj = model.getObjectByName(bName);
+      if (!obj || !(obj as THREE.Bone).isBone) {
+        throw new Error(`cave_diver.glb clone is missing skin joint "${bName}"`);
+      }
+      const bone = obj as THREE.Bone;
+      bone.quaternion.identity();
+      bone.scale.set(1, 1, 1);
+      bones[bName] = bone;
+    }
+    bones.HeadPivot.position.y += HEAD_RAISE_Y;
+    bones.HeadPivot.scale.setScalar(HEAD_SCALE);
+
+    model.position.set(0, 0, MODEL_HIP_Z);
+    root.add(model);
+
+    const lightUniforms: SharedDiverLightUniforms = {
+      uTorchSpillPos: { value: new THREE.Vector3() },
+      uTorchDir: { value: new THREE.Vector3(0, 0, -1) },
+      uTorchSpillColor: { value: new THREE.Color(0xffe4b8) },
+      uTorchSpillStrength: { value: 1.0 },
+      uConsoleSpillPos: { value: new THREE.Vector3() },
+      uConsoleSpillStrength: { value: 0.0 },
+      uRimLightPos: { value: new THREE.Vector3() },
+      uBeamScatterPos: { value: new THREE.Vector3() },
+    };
+
+    const tex = getSharedDiverTextures();
+    model.traverse((obj) => {
+      const mesh = obj as THREE.SkinnedMesh;
+      if (!mesh.isMesh) return;
+      mesh.frustumCulled = false;
+      mesh.castShadow = false;
+      mesh.receiveShadow = false;
+      const origMat = mesh.material as THREE.MeshStandardMaterial;
+      if (!origMat || !origMat.isMeshStandardMaterial) return;
+      const mat = origMat.clone();
+      mesh.material = mat;
+
+      switch (mat.name) {
+        case 'Diver_Body':
+          applyDiverRimShader(mat, lightUniforms, {
+            rimHex: 0x5c8ca0,
+            rimStrength: 0.36,
+            rimPower: 2.35,
+            bodyFill: 0.92,
+            spillWeight: 0.44,
+            torchSpillWeight: 0.22,
+            torchSpecWeight: 0.04,
+            warmTintWeight: 0.18,
+            spillFloor: 0.0024,
+            specWeight: 0.28,
+            specPower: 22.0,
+            torchRimTint: 0.25,
+            bounceWeight: 0.24,
+            rimUpBias: 0.20,
+          });
+          break;
+        case 'Diver_Tanks':
+          mat.color.set(0x74808a);
+          mat.metalness = 0.84;
+          mat.roughness = 1.0;
+          mat.roughnessMap = tex.steelRoughness;
+          mat.normalMap = tex.steelNormal;
+          mat.normalScale.set(0.85, 0.85);
+          mat.needsUpdate = true;
+          applyDiverRimShader(mat, lightUniforms, {
+            rimHex: 0x628ba0,
+            rimStrength: 0.22,
+            rimPower: 2.8,
+            bodyFill: 0.12,
+            spillWeight: 0.34,
+            torchSpillWeight: 0.28,
+            torchSpecWeight: 0.36,
+            warmTintWeight: 0.65,
+            spillFloor: 0.002,
+            specWeight: 0.46,
+            specPower: 42.0,
+            torchRimTint: 0.45,
+            bounceWeight: 0.30,
+            rimUpBias: 0.45,
+            barrelAxis: new THREE.Vector3(0, 0, 1),
+            streakWeight: 0.85,
+            streakPower: 38.0,
+            metalRefl: 0.56,
+          });
+          break;
+        case 'Diver_TankHardware':
+          mat.color.set(0xa8b6c0);
+          mat.metalness = 0.88;
+          mat.roughness = 0.26;
+          mat.normalMap = tex.steelNormal;
+          mat.normalScale.set(0.35, 0.35);
+          mat.needsUpdate = true;
+          applyDiverRimShader(mat, lightUniforms, {
+            rimHex: 0x7aa6bc,
+            rimStrength: 0.26,
+            rimPower: 2.6,
+            bodyFill: 0.16,
+            spillWeight: 0.38,
+            torchSpillWeight: 0.28,
+            torchSpecWeight: 0.42,
+            warmTintWeight: 0.65,
+            spillFloor: 0.002,
+            specWeight: 0.58,
+            specPower: 50.0,
+            torchRimTint: 0.45,
+            bounceWeight: 0.30,
+            rimUpBias: 0.40,
+            metalRefl: 0.68,
+          });
+          break;
+        case 'Diver_Objects':
+          mat.color.set(0x6c757d);
+          mat.metalness = 0.14;
+          mat.roughness = 0.84;
+          mat.needsUpdate = true;
+          applyDiverRimShader(mat, lightUniforms, {
+            rimHex: 0x527888,
+            rimStrength: 0.26,
+            rimPower: 2.4,
+            bodyFill: 0.64,
+            spillWeight: 0.42,
+            torchSpillWeight: 0.16,
+            torchSpecWeight: 0.0,
+            warmTintWeight: 0.1,
+            spillFloor: 0.002,
+            specWeight: 0.22,
+            specPower: 20.0,
+            torchRimTint: 0.12,
+            bounceWeight: 0.18,
+            rimUpBias: 0.35,
+          });
+          break;
+        case 'Diving_Mask':
+          applyDiverRimShader(mat, lightUniforms, {
+            rimHex: 0x86ccdf,
+            rimStrength: 0.45,
+            rimPower: 2.2,
+            bodyFill: 0.65,
+            spillWeight: 0.55,
+            torchSpillWeight: 0.28,
+            torchSpecWeight: 0.35,
+            warmTintWeight: 0.20,
+            spillFloor: 0.004,
+            specWeight: 0.60,
+            specPower: 46.0,
+            torchRimTint: 0.20,
+          });
+          break;
+        case 'plastic':
+          mat.color.set(0x2c3238);
+          mat.roughness = 0.66;
+          applyDiverRimShader(mat, lightUniforms, {
+            rimHex: 0x4e7486,
+            rimStrength: 0.18,
+            rimPower: 2.6,
+            bodyFill: 0.38,
+            spillWeight: 0.35,
+            torchSpillWeight: 0.12,
+            torchSpecWeight: 0.0,
+            warmTintWeight: 0.0,
+            spillFloor: 0.0014,
+            specWeight: 0.18,
+            specPower: 24.0,
+            torchRimTint: 0.0,
+            bounceWeight: 0.12,
+          });
+          break;
+        default:
+          break;
+      }
+    });
+
+    const torchMount = new THREE.Object3D();
+    torchMount.position.set(0.044, -0.004, -0.438);
+    bones.RightElbow.add(torchMount);
+
+    const slateMount = new THREE.Object3D();
+    slateMount.position.set(-0.02, 0.02, -0.34);
+    bones.LeftElbow.add(slateMount);
+
+    const rimAnchor = new THREE.Object3D();
+    rimAnchor.position.set(0.06, 0.58, -0.36);
+    bones.TorsoPivot.add(rimAnchor);
+
+    const tmpQuat = new THREE.Quaternion();
+    const updateLightUniforms = (torchStrength: number): void => {
+      lightUniforms.uTorchSpillStrength.value = torchStrength;
+      torchMount.getWorldPosition(lightUniforms.uTorchSpillPos.value);
+      torchMount.getWorldQuaternion(tmpQuat);
+      lightUniforms.uTorchDir.value.set(0, 0, -1).applyQuaternion(tmpQuat).normalize();
+      rimAnchor.getWorldPosition(lightUniforms.uRimLightPos.value);
+      lightUniforms.uBeamScatterPos.value
+        .copy(lightUniforms.uTorchSpillPos.value)
+        .addScaledVector(lightUniforms.uTorchDir.value, 1.3);
+      lightUniforms.uBeamScatterPos.value.y += 0.35;
+    };
+
+    root.updateMatrixWorld(true);
+    updateLightUniforms(1.0);
+
+    return {
+      root,
+      bones,
+      torchMount,
+      slateMount,
+      lightUniforms,
+      updateLightUniforms,
+    };
   }
 
   public readonly root = new THREE.Group();
@@ -573,6 +839,11 @@ export class DiverRig {
   public readonly wristConsoleGroup = new THREE.Group();
   public readonly wristCameraAnchor = new THREE.Object3D();
   public readonly wristLookAnchor = new THREE.Object3D();
+  public readonly leftPalmAnchor = new THREE.Object3D();
+  public readonly rightPalmAnchor = new THREE.Object3D();
+  public readonly longHoseOriginAnchor = new THREE.Object3D();
+  /** Left-ribcage mount for Level 3 tucked 450 ft free-flowing cylinder + whipping hose. */
+  public readonly freeFlowTankMount = new THREE.Object3D();
 
   // Display meshes / materials exposed to DiegeticGearDisplay & AbyssSceneRig
   public readonly wristDisplayMesh: THREE.Mesh;
@@ -903,6 +1174,20 @@ export class DiverRig {
     // Personal rim light above the shoulders/neck of this model (shoulders z -0.5, head z ~-0.65)
     this.rimLightMount.position.set(0.06, 0.60, -0.40);
     this.torsoPivot.add(this.rimLightMount);
+
+    // Long-hose regulator origin on the right-side first-stage turret & palm IK anchors (Level 2)
+    this.longHoseOriginAnchor.position.set(0.095, 0.215, -0.455);
+    this.torsoPivot.add(this.longHoseOriginAnchor);
+
+    this.leftPalmAnchor.position.set(0.0, -0.015, -0.33);
+    this.leftElbow.add(this.leftPalmAnchor);
+
+    this.rightPalmAnchor.position.set(0.0, -0.015, -0.33);
+    this.rightElbow.add(this.rightPalmAnchor);
+
+    // Left-ribcage stage tank mount (visible only during Level 3 450 ft blown regulator beat)
+    this.freeFlowTankMount.position.set(-0.24, -0.02, -0.32);
+    this.torsoPivot.add(this.freeFlowTankMount);
 
     // =========================================================================
     // 3. HEAD MOUNTS: regulator exhaust (bubbles) & backup light on the left mask strap.

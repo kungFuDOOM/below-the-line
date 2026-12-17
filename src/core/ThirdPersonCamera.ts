@@ -42,6 +42,15 @@ const VOID_LOOK_DOWN = -4.9;
 // TightTunnel squeeze targets (camera tucks in low and close over the shoulder)
 const TIGHT_OFFSET_X = 0.36;
 const TIGHT_OFFSET_Y = 0.2;
+const TIGHT_PROFILE_DIST = 1.05;
+const TIGHT_PROFILE_FOV = 62;
+const TIGHT_PROFILE_LOOK_DOWN_DEG = 13;
+
+// Wide cathedral cinematic framing (e.g. Level 1 Sapphire Beam descent)
+const WIDE_OFFSET_X = 1.65;
+const WIDE_OFFSET_Y = 1.35;
+const WIDE_DIST = 7.2;
+const WIDE_FOV = 66;
 
 const WRIST_FOV = 48;
 const CAMERA_SPHERE_RADIUS = 0.25;
@@ -54,6 +63,13 @@ export class ThirdPersonCamera {
   public mode: CameraMode = 'Explore';
   public voidDread = 0; // 0..1 smoothly damped weight
 
+  // Optional level-driven framing hints & HPNS camera micro-shake (all default off -> sandbox untouched)
+  public forcedTightTunnel = false;
+  public forcedVoidDread = false;
+  public microShakeIntensity = 0;
+  public customExploreOffsetX: number | null = null;
+  private shakeElapsed = 0;
+
   // Default spawn heading (+0.22 rad ~ 12.5 deg left) rakes the left edge of the beam across wet
   // stratified limestone while letting the right side of the volumetric blade slice into open abyss
   public yaw = 0.22;
@@ -63,12 +79,23 @@ export class ThirdPersonCamera {
   private forcePitch: number | null = null;
   private mouseSensitivity = 0.0022;
 
+  // Level 2 tight murk pull-in profile
+  private tightProfileEnabled = false;
+  private tightProfileDist = TIGHT_PROFILE_DIST;
+  private tightProfileOffsetX = TIGHT_OFFSET_X;
+  private tightProfileOffsetY = TIGHT_OFFSET_Y;
+  private tightProfileLookDownDeg = TIGHT_PROFILE_LOOK_DOWN_DEG;
+
   // Damped state variables
   private currentDist = EXPLORE_DIST;
   private currentHeight = EXPLORE_OFFSET_Y;
   private currentRight = EXPLORE_OFFSET_X;
   private currentFov = EXPLORE_FOV;
   private wristBlend = 0;
+  private targetWideCinematic = 0;
+  private wideCinematic = 0;
+  private shakeIntensity = 0;
+  private shakeTime = 0;
 
   // Periodic downward raycast for VoidDread (every 0.25s)
   private voidCheckAccum = 0.25;
@@ -123,6 +150,47 @@ export class ThirdPersonCamera {
   public setForcedPitchDeg(deg: number): void {
     this.forcePitch = THREE.MathUtils.clamp(deg * DEG2RAD, MIN_PITCH, MAX_PITCH);
     this.pitch = this.forcePitch;
+  }
+
+  public clearForcedPitch(): void {
+    this.forcePitch = null;
+  }
+
+  public setWideCinematic(weight: number, snap = false): void {
+    this.targetWideCinematic = THREE.MathUtils.clamp(weight, 0, 1);
+    if (snap) {
+      this.wideCinematic = this.targetWideCinematic;
+    }
+  }
+
+  public addShake(amount: number): void {
+    this.shakeIntensity = Math.min(0.45, Math.max(this.shakeIntensity, amount));
+  }
+
+  /**
+   * Level 2 (Jiudan North) tight over-shoulder pull-in profile (~1.0m, offset 0.36 right, 0.20 up)
+   * so the diver always remains cleanly legible inside 2m murk; keeps BVH anti-clipping active.
+   */
+  public setTightPullInProfile(
+    enabled: boolean,
+    dist = TIGHT_PROFILE_DIST,
+    offsetX = TIGHT_OFFSET_X,
+    offsetY = TIGHT_OFFSET_Y,
+    lookDownDeg = TIGHT_PROFILE_LOOK_DOWN_DEG
+  ): void {
+    this.tightProfileEnabled = enabled;
+    this.tightProfileDist = THREE.MathUtils.clamp(dist, 0.85, 1.2);
+    this.tightProfileOffsetX = offsetX;
+    this.tightProfileOffsetY = offsetY;
+    this.tightProfileLookDownDeg = lookDownDeg;
+    if (enabled) {
+      this.voidDread = 0;
+      this.currentRight = this.tightProfileOffsetX;
+      this.currentHeight = this.tightProfileOffsetY;
+      this.currentFov = TIGHT_PROFILE_FOV;
+      this.camera.fov = this.currentFov;
+      this.camera.updateProjectionMatrix();
+    }
   }
 
   public isPointerLocked(): boolean {
@@ -195,13 +263,42 @@ export class ThirdPersonCamera {
     wristCamLookAt: THREE.Vector3
   ): void {
     const downHit = collider.raycast(diverPos, this.downDir, 25);
-    this.overDeepVoid = !downHit.hit || downHit.distance > 20;
-    const wantVoid = !wristZoomActive && this.overDeepVoid && this.pitch < VOID_PITCH_THRESHOLD;
+    this.overDeepVoid = !this.tightProfileEnabled && (!downHit.hit || downHit.distance > 20);
+    const wantVoid =
+      !this.tightProfileEnabled &&
+      !this.forcedTightTunnel &&
+      !wristZoomActive &&
+      (this.forcedVoidDread || (this.overDeepVoid && this.pitch < VOID_PITCH_THRESHOLD));
 
     this.voidDread = wantVoid ? 1 : 0;
     this.wristBlend = wristZoomActive ? 1 : 0;
-    this.currentHeight = THREE.MathUtils.lerp(EXPLORE_OFFSET_Y, VOID_OFFSET_Y, this.voidDread);
-    this.currentRight = THREE.MathUtils.lerp(EXPLORE_OFFSET_X, VOID_OFFSET_X, this.voidDread);
+    this.wideCinematic = this.targetWideCinematic;
+
+    const exploreRight = this.customExploreOffsetX ?? EXPLORE_OFFSET_X;
+    const wideH = THREE.MathUtils.lerp(EXPLORE_OFFSET_Y, WIDE_OFFSET_Y, this.wideCinematic);
+    const wideR = THREE.MathUtils.lerp(exploreRight, WIDE_OFFSET_X, this.wideCinematic);
+    const wideD = THREE.MathUtils.lerp(EXPLORE_DIST, WIDE_DIST, this.wideCinematic);
+    const wideFov = THREE.MathUtils.lerp(EXPLORE_FOV, WIDE_FOV, this.wideCinematic);
+
+    const baseHeight = this.tightProfileEnabled
+      ? this.tightProfileOffsetY
+      : this.forcedTightTunnel
+        ? TIGHT_OFFSET_Y
+        : wideH;
+    const baseRight = this.tightProfileEnabled
+      ? this.tightProfileOffsetX
+      : this.forcedTightTunnel
+        ? TIGHT_OFFSET_X
+        : wideR;
+    const baseDist = this.tightProfileEnabled
+      ? this.tightProfileDist
+      : this.forcedTightTunnel
+        ? 1.05
+        : wideD;
+    const baseModeFov = this.tightProfileEnabled ? TIGHT_PROFILE_FOV : wideFov;
+
+    this.currentHeight = THREE.MathUtils.lerp(baseHeight, VOID_OFFSET_Y, this.voidDread);
+    this.currentRight = THREE.MathUtils.lerp(baseRight, VOID_OFFSET_X, this.voidDread);
 
     // Pre-compute exact unobstructed shoulder-to-ideal arm length so frame 0 lands on exact SPEC offset
     this.euler.set(this.pitch, this.yaw, 0, 'YXZ');
@@ -209,7 +306,7 @@ export class ThirdPersonCamera {
     this.aimDir.set(0, 0, -1).applyQuaternion(this.orbitQuat).normalize();
     this.camRight.set(1, 0, 0).applyQuaternion(this.orbitQuat).normalize();
 
-    const desiredDist = THREE.MathUtils.lerp(EXPLORE_DIST, VOID_DIST, this.voidDread);
+    const desiredDist = THREE.MathUtils.lerp(baseDist, VOID_DIST, this.voidDread);
     this.computePivot(diverPos);
     this.idealPos
       .copy(this.pivotPos)
@@ -218,7 +315,7 @@ export class ThirdPersonCamera {
       .addScaledVector(this.aimDir, -desiredDist);
     this.currentDist = this.idealPos.distanceTo(this.shoulderPos);
 
-    const baseFov = THREE.MathUtils.lerp(EXPLORE_FOV, VOID_FOV, this.voidDread);
+    const baseFov = THREE.MathUtils.lerp(baseModeFov, VOID_FOV, this.voidDread);
     this.currentFov = THREE.MathUtils.lerp(baseFov, WRIST_FOV, this.wristBlend);
     this.camera.fov = this.currentFov;
     this.camera.updateProjectionMatrix();
@@ -239,16 +336,25 @@ export class ThirdPersonCamera {
       this.pitch = this.forcePitch;
     }
 
-    // 1. Periodic downward raycast every 0.25s for VoidDread abyss detection
-    this.voidCheckAccum += dt;
-    if (this.voidCheckAccum >= 0.25) {
-      this.voidCheckAccum = 0;
-      const downHit = collider.raycast(diverPos, this.downDir, 25.0);
-      this.overDeepVoid = !downHit.hit || downHit.distance > 20.0;
+    // 1. Periodic downward raycast every 0.25s for VoidDread abyss detection (disabled in tight murk profile)
+    if (this.tightProfileEnabled) {
+      this.overDeepVoid = false;
+    } else {
+      this.voidCheckAccum += dt;
+      if (this.voidCheckAccum >= 0.25) {
+        this.voidCheckAccum = 0;
+        const downHit = collider.raycast(diverPos, this.downDir, 25.0);
+        this.overDeepVoid = !downHit.hit || downHit.distance > 20.0;
+      }
     }
 
+    this.shakeElapsed += dt;
+
     const wantVoidDread =
-      !wristZoomActive && this.overDeepVoid && this.pitch < VOID_PITCH_THRESHOLD;
+      !this.tightProfileEnabled &&
+      !this.forcedTightTunnel &&
+      !wristZoomActive &&
+      (this.forcedVoidDread || (this.overDeepVoid && this.pitch < VOID_PITCH_THRESHOLD));
 
     // Frame-rate independent exponential smoothing
     const voidAlpha = 1 - Math.exp(-(wantVoidDread ? 1.8 : 2.6) * dt);
@@ -261,6 +367,18 @@ export class ThirdPersonCamera {
     if (this.wristBlend < 0.001) this.wristBlend = 0;
     if (this.wristBlend > 0.999) this.wristBlend = 1;
 
+    const wideTarget = wristZoomActive ? 0 : this.targetWideCinematic;
+    const wideAlpha = 1 - Math.exp(-2.2 * dt);
+    this.wideCinematic += (wideTarget - this.wideCinematic) * wideAlpha;
+    if (this.wideCinematic < 0.001) this.wideCinematic = 0;
+    if (this.wideCinematic > 0.999) this.wideCinematic = 1;
+
+    if (this.shakeIntensity > 0.0005) {
+      this.shakeTime += dt;
+      this.shakeIntensity *= Math.exp(-6.5 * dt);
+      if (this.shakeIntensity < 0.0005) this.shakeIntensity = 0;
+    }
+
     // 2. Compute camera orbit basis
     this.euler.set(this.pitch, this.yaw, 0, 'YXZ');
     this.orbitQuat.setFromEuler(this.euler);
@@ -268,11 +386,31 @@ export class ThirdPersonCamera {
     this.camRight.set(1, 0, 0).applyQuaternion(this.orbitQuat).normalize();
     this.camUp.crossVectors(this.camRight, this.aimDir).normalize();
 
-    // 3. Target third-person spring-arm dimensions (Explore <-> VoidDread), measured from the
-    // upper-back pivot. Explore: (0.64 right, 0.56 up, 1.8 back); VoidDread: (0.92, 1.1, 5.2)
-    const desiredDist = THREE.MathUtils.lerp(EXPLORE_DIST, VOID_DIST, this.voidDread);
-    const desiredHeight = THREE.MathUtils.lerp(EXPLORE_OFFSET_Y, VOID_OFFSET_Y, this.voidDread);
-    const desiredRight = THREE.MathUtils.lerp(EXPLORE_OFFSET_X, VOID_OFFSET_X, this.voidDread);
+    // 3. Target third-person spring-arm dimensions (Explore / Wide / Tight <-> VoidDread)
+    const exploreRight = this.customExploreOffsetX ?? EXPLORE_OFFSET_X;
+    const wideDist = THREE.MathUtils.lerp(EXPLORE_DIST, WIDE_DIST, this.wideCinematic);
+    const wideHeight = THREE.MathUtils.lerp(EXPLORE_OFFSET_Y, WIDE_OFFSET_Y, this.wideCinematic);
+    const wideRight = THREE.MathUtils.lerp(exploreRight, WIDE_OFFSET_X, this.wideCinematic);
+
+    const baseDist = this.tightProfileEnabled
+      ? this.tightProfileDist
+      : this.forcedTightTunnel
+        ? 1.08
+        : wideDist;
+    const baseHeight = this.tightProfileEnabled
+      ? this.tightProfileOffsetY
+      : this.forcedTightTunnel
+        ? TIGHT_OFFSET_Y
+        : wideHeight;
+    const baseRight = this.tightProfileEnabled
+      ? this.tightProfileOffsetX
+      : this.forcedTightTunnel
+        ? TIGHT_OFFSET_X
+        : wideRight;
+
+    const desiredDist = THREE.MathUtils.lerp(baseDist, VOID_DIST, this.voidDread);
+    const desiredHeight = THREE.MathUtils.lerp(baseHeight, VOID_OFFSET_Y, this.voidDread);
+    const desiredRight = THREE.MathUtils.lerp(baseRight, VOID_OFFSET_X, this.voidDread);
 
     // Upper-back pivot + shoulder origin for BVH sphere-cast
     this.computePivot(diverPos);
@@ -298,7 +436,7 @@ export class ThirdPersonCamera {
     );
 
     let maxSafeArmLen = idealArmLen;
-    let inTightTunnel = false;
+    let inTightTunnel = this.forcedTightTunnel;
     let targetArmLen = idealArmLen;
 
     if (sphereHit.hit) {
@@ -322,9 +460,11 @@ export class ThirdPersonCamera {
       this.currentDist = maxSafeArmLen;
     }
 
-    const tightRatio = inTightTunnel
-      ? THREE.MathUtils.clamp((TIGHT_TUNNEL_THRESHOLD - this.currentDist) / 0.5, 0, 1)
-      : 0;
+    const tightRatio = this.forcedTightTunnel
+      ? 1.0
+      : inTightTunnel
+        ? THREE.MathUtils.clamp((TIGHT_TUNNEL_THRESHOLD - this.currentDist) / 0.5, 0, 1)
+        : 0;
     const targetH = THREE.MathUtils.lerp(desiredHeight, TIGHT_OFFSET_Y, tightRatio);
     const targetR = THREE.MathUtils.lerp(desiredRight, TIGHT_OFFSET_X, tightRatio);
 
@@ -339,14 +479,22 @@ export class ThirdPersonCamera {
 
     // Look target:
     // - Explore / TightTunnel: straight ahead from the resolved camera point along the aim ray,
-    //   pitched down a few degrees. The view ray runs parallel to the aim line past the right
-    //   shoulder, so the lateral arm offset alone holds the diver in the left third and the cave
-    //   ahead fills the right of the frame. It never aims down at the diver's back.
-    // - VoidDread: blends toward a point 4m ahead and 4.9m below the diver so the small suspended
-    //   diver floats in the upper frame while the torch blade plunges into pure black.
-    const lookDownTan = Math.tan(EXPLORE_LOOK_DOWN_DEG * DEG2RAD);
+    //   pitched down a few degrees.
+    // - WideCinematic: opens view into Level 1 cathedral shaft.
+    // - VoidDread: blends toward a point 4m ahead and 4.9m below the diver.
+    const rawLookDownDeg = this.tightProfileEnabled
+      ? this.tightProfileLookDownDeg
+      : EXPLORE_LOOK_DOWN_DEG * (1 - this.wideCinematic * 0.65);
+    const lookDownTan = Math.tan(rawLookDownDeg * DEG2RAD);
     this.lookDir.copy(this.aimDir).addScaledVector(this.camUp, -lookDownTan).normalize();
     this.idealLookAt.copy(this.resolvedPos).addScaledVector(this.lookDir, LOOK_AHEAD);
+    if (this.wideCinematic > 0.001) {
+      this.voidLookAt
+        .copy(diverPos)
+        .addScaledVector(this.aimDir, 4.5)
+        .addScaledVector(this.worldUp, -1.6);
+      this.idealLookAt.lerp(this.voidLookAt, this.wideCinematic * 0.72);
+    }
     if (this.voidDread > 0) {
       this.voidLookAt
         .copy(diverPos)
@@ -408,7 +556,10 @@ export class ThirdPersonCamera {
     }
 
     // 7. Smooth FOV transition
-    const baseFov = THREE.MathUtils.lerp(EXPLORE_FOV, VOID_FOV, this.voidDread);
+    const baseExploreFov = this.tightProfileEnabled
+      ? TIGHT_PROFILE_FOV
+      : THREE.MathUtils.lerp(EXPLORE_FOV, WIDE_FOV, this.wideCinematic);
+    const baseFov = THREE.MathUtils.lerp(baseExploreFov, VOID_FOV, this.voidDread);
     const targetFov = THREE.MathUtils.lerp(baseFov, WRIST_FOV, this.wristBlend);
     const fovAlpha = 1 - Math.exp(-5.5 * dt);
     const nextFov = this.currentFov + (targetFov - this.currentFov) * fovAlpha;
@@ -421,7 +572,7 @@ export class ThirdPersonCamera {
     // 8. Report active CameraMode
     if (this.wristBlend > 0.35 || wristZoomActive) {
       this.mode = 'WristZoom';
-    } else if (inTightTunnel) {
+    } else if (inTightTunnel || this.tightProfileEnabled) {
       this.mode = 'TightTunnel';
     } else if (this.voidDread > 0.25) {
       this.mode = 'VoidDread';
@@ -430,6 +581,25 @@ export class ThirdPersonCamera {
     }
 
     this.camera.position.copy(this.currentPos);
+    if (this.shakeIntensity > 0.0005) {
+      const sx = Math.sin(this.shakeTime * 47.0) * this.shakeIntensity;
+      const sy = Math.cos(this.shakeTime * 59.0) * this.shakeIntensity;
+      this.camera.position.addScaledVector(this.camRight, sx);
+      this.camera.position.addScaledVector(this.camUp, sy);
+    }
+    if (this.microShakeIntensity > 0.001) {
+      const s = this.microShakeIntensity;
+      const sx =
+        (Math.sin(this.shakeElapsed * 53.0) * 0.6 + Math.cos(this.shakeElapsed * 89.0) * 0.4) *
+        0.022 *
+        s;
+      const sy =
+        (Math.cos(this.shakeElapsed * 61.0) * 0.6 + Math.sin(this.shakeElapsed * 97.0) * 0.4) *
+        0.018 *
+        s;
+      this.camera.position.addScaledVector(this.camRight, sx);
+      this.camera.position.addScaledVector(this.camUp, sy);
+    }
     this.camera.lookAt(this.currentLookAt);
   }
 }
